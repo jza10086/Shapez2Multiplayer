@@ -29,13 +29,6 @@ namespace Shapez2Multiplayer
             dashMap.UnlockShards();
             return keyValuePairs;
         }
-        public static bool TryScheduleActionNoDetection(this PlayerActionManager playerActionManager, IPlayerAction action)
-        {
-            Shapez2Multiplayer.ActionDetection = false;
-            var result = playerActionManager.TryScheduleAction(action);
-            Shapez2Multiplayer.ActionDetection = true;
-            return result;
-        }
         public static string GetGenericFriendlyName(this Type type)
         {
             if (!type.IsGenericType) return type.Name;

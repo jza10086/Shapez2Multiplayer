@@ -23,8 +23,7 @@ namespace Shapez2Multiplayer.Packets
 
         public void Handle(IConnection? connection, InfoConnection? routedFrom = null)
         {
-            var cursor = routedFrom != null ? HUDMultiplayerCursors.Instance.Cursors.FirstOrDefault(c => c.Connection.Equals(routedFrom)) : connection == null ? HUDMultiplayerCursors.Instance.HostCursor : HUDMultiplayerCursors.Instance.Cursors.FirstOrDefault(c => c.Connection.Equals(connection));
-            if (cursor == null) return;
+            var cursor = routedFrom != null ? HUDMultiplayerCursors.Instance.GetOrAddCursor(routedFrom) : connection == null ? HUDMultiplayerCursors.Instance.GetOrAddHostCursor() : HUDMultiplayerCursors.Instance.GetOrAddCursor(connection);
             cursor.PlayerInteractionState = State;
         }
     }

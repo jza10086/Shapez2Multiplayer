@@ -80,7 +80,7 @@ namespace Shapez2Multiplayer
             try
             {
                 UINameText.Text = new RawText(lobby.GetData("name") + " - " + lobby.AdditionalTitle);
-                if (!IsVerCompatible((GameVersion)int.Parse(lobby.GetData("gamever")), lobby.GetData("mode"), lobby.GetData("scenario")))
+                if (lobby.GetData("protocol") != "2" || !int.TryParse(lobby.GetData("gamever"), out int version) || !IsVerCompatible((GameVersion)version, lobby.GetData("mode"), lobby.GetData("scenario")))
                 {
                     UIVersionMismatchOverlay.SetActiveSelfExt(true);
                 }

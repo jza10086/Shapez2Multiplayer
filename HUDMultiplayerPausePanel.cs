@@ -23,7 +23,7 @@ namespace Shapez2Multiplayer
             InviteButton.Text = "multiplayer.invite".T();
             InviteButton.OnClick.AddListener(InviteFriends);
             ReportIssueButton = transform.GetChild(3).GetComponent<HUDButton>();
-            ReportIssueButton.Text = "multiplayer.report-issue".T();
+            ReportIssueButton.Text = "multiplayer.github".T();
             ReportIssueButton.OnClick.AddListener(ReportIssue);
             //HostButton.transform.GetChild(0).GetComponent<Image>().sprite = Shapez2Multiplayer.HUDButtonBase;
             UIScrollContainer = transform.GetChild(4).GetComponent<HUDScrollContainer>();
@@ -31,6 +31,7 @@ namespace Shapez2Multiplayer
             instance = this;
             if (MultiplayerCore.Client)
             {
+                AddPlayer(MultiplayerCore.connectionManager!.ConnectionManager.Connection);
                 foreach (var connection in MultiplayerCore.connectionManager.Connections)
                 {
                     AddPlayer(connection);
@@ -43,10 +44,11 @@ namespace Shapez2Multiplayer
         }
         public static void ReportIssue()
         {
-            Application.OpenURL("https://github.com/Bknibb/Shapez2Multiplayer/issues");
+            Application.OpenURL("https://github.com/jza10086/Shapez2Multiplayer");
         }
         public void AddPlayer(IConnection connection)
         {
+            if (MultiplayerCore.connectionManager?.UniversalId == connection.UniversalId) return;
             GameObject PlayerObject = new GameObject(connection.Name);
             HUDPlayerEntry playerEntry = PlayerObject.AddComponent<HUDPlayerEntry>();
             playerEntry.Connection = connection;
@@ -73,20 +75,24 @@ namespace Shapez2Multiplayer
             PingText.transform.SetParent(PlayerObject.transform);
             RectTransform PingTextRect = PingText.GetComponent<RectTransform>();
             PingTextRect.anchorMin = new Vector2(0.4f, 0);
-            PingTextRect.anchorMax = new Vector2(0.6f, 1);
-            PingTextRect.offsetMin = new Vector2(20, 20);
-            PingTextRect.offsetMax = new Vector2(-20, -20);
+            PingTextRect.anchorMax = new Vector2(0.56f, 1);
+            PingTextRect.offsetMin = new Vector2(2, 20);
+            PingTextRect.offsetMax = new Vector2(-2, -20);
             playerEntry.PingText = PingText;
 
-            HUDButton KickButton = UIFactory.AddButton(PlayerObject.transform, playerEntry);
-            KickButton.name = "KickButton";
-            KickButton.transform.SetParent(PlayerObject.transform);
-            RectTransform KickButtonRect = KickButton.GetComponent<RectTransform>();
-            KickButtonRect.anchorMin = new Vector2(0.6f, 0);
-            KickButtonRect.anchorMax = Vector2.one;
-            KickButtonRect.offsetMin = new Vector2(20, 20);
-            KickButtonRect.offsetMax = new Vector2(-20, -20);
-            playerEntry.KickButton = KickButton;
+            HUDButton AddAction(string name, float left, float right)
+            {
+                var button = UIFactory.AddButton(PlayerObject.transform, playerEntry);
+                button.name = name;
+                var rect = button.GetComponent<RectTransform>();
+                rect.anchorMin = new Vector2(left, 0);
+                rect.anchorMax = new Vector2(right, 1);
+                rect.offsetMin = new Vector2(3, 14);
+                rect.offsetMax = new Vector2(-3, -14);
+                return button;
+            }
+            playerEntry.GoToButton = AddAction("GoToButton", 0.56f, MultiplayerCore.Hosting ? 0.78f : 1f);
+            if (MultiplayerCore.Hosting) playerEntry.KickButton = AddAction("KickButton", 0.78f, 1f);
             this.GetDependencyResolver().Inject(playerEntry);
             Entries.Add(playerEntry);
         }
@@ -114,17 +120,22 @@ namespace Shapez2Multiplayer
         }
         public override void OnDispose()
         {
+            Entries.Clear();
             instance = null;
         }
         public override void OnUpdate(InputDownstreamContext context)
         {
-            HostButton.Interactable = !MultiplayerCore.InLobby || MultiplayerCore.Hosting;
-            HostButton.Text = MultiplayerCore.InLobby && !MultiplayerCore.Hosting ? "multiplayer.inlobby".T() : MultiplayerCore.Hosting ? "multiplayer.stophosting".T() : "multiplayer.host".T();
+            HostButton.Interactable = !MultiplayerCore.InLobby || MultiplayerCore.Hosting || MultiplayerCore.CanRefresh;
+            HostButton.Text = MultiplayerCore.Client ? "multiplayer.resync".T() : MultiplayerCore.Hosting ? "multiplayer.stophosting".T() : "multiplayer.host".T();
             InviteButton.Interactable = MultiplayerCore.Hosting;
         }
         public void ToggleHosting()
         {
-            if (MultiplayerCore.InLobby && !MultiplayerCore.Hosting) return;
+            if (MultiplayerCore.InLobby && !MultiplayerCore.Hosting)
+            {
+                if (MultiplayerCore.CanRefresh) MultiplayerCore.connectionManager!.RefreshRequested = true;
+                return;
+            }
             if (MultiplayerCore.Hosting)
             {
                 MultiplayerCore.Disconnect();

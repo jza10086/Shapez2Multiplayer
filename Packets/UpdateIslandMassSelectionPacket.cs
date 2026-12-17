@@ -19,7 +19,7 @@ namespace Shapez2Multiplayer.Packets
             using BinaryReader reader = new BinaryReader(stream);
             HUDIslandMassSelection = Encoding.DecodeHUDIslandMassSelection(stream);
             IslandSelection = new List<IslandModel>();
-            var count = reader.ReadInt32();
+            var count = Encoding.ReadCount(reader, 10);
             for (int i = 0; i < count; i++)
             {
                 if (Shapez2Multiplayer.MapModel.TryGetIsland(Encoding.DecodeGlobalChunkCoordinate(stream), out IslandModel island))

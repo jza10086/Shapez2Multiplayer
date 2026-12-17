@@ -24,7 +24,7 @@ namespace Shapez2Multiplayer
         public override void OnConnected(ConnectionInfo info)
         {
             base.OnConnected(info);
-            Connection = new SteamConnection(base.Connection);
+            Connection = new SteamConnection(base.Connection, true);
             new Friend(info.Identity.SteamId).RequestInfoAsync().ContinueWith(_ => SteamConnection.NameCache[base.Connection.Id] = new Friend(info.Identity.SteamId).Name);
             ConnectedEvent();
         }
@@ -37,8 +37,8 @@ namespace Shapez2Multiplayer
 
         public override void OnMessage(IntPtr data, int size, long messageNum, long recvTime, int channel)
         {
-            var buffer = new byte[size];
-            Marshal.Copy(data, buffer, 0, size);
+            var buffer = new byte[size > Networking.PeerLink.MaxFrame ? 0 : size];
+            if (buffer.Length > 0) Marshal.Copy(data, buffer, 0, size);
             MessageEvent(buffer);
         }
 

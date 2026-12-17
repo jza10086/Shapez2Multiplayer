@@ -22,7 +22,7 @@ namespace Shapez2Multiplayer
         {
             this.host = host;
             this.peer = peer;
-            Connection = new ENetConnection(peer);
+            Connection = new ENetConnection(peer, true);
         }
 
         public void Close()
@@ -47,24 +47,17 @@ namespace Shapez2Multiplayer
 
         public void OnMessage(ENet.Packet packet)
         {
-            var buffer = new byte[packet.Length];
-            packet.CopyTo(buffer);
+            var buffer = new byte[packet.Length > Networking.PeerLink.MaxFrame ? 0 : packet.Length];
+            if (buffer.Length > 0) packet.CopyTo(buffer);
             MessageEvent(buffer);
         }
 
         public void Update()
         {
-            bool polled = false;
-
-            while (!polled)
+            // Drain bursts without starving the render loop on a busy server.
+            for (int i = 0; i < 256; i++)
             {
-                if (host.CheckEvents(out Event netEvent) <= 0)
-                {
-                    if (host.Service(0, out netEvent) <= 0)
-                        break;
-
-                    polled = true;
-                }
+                if (host.CheckEvents(out Event netEvent) <= 0 && host.Service(0, out netEvent) <= 0) break;
 
                 switch (netEvent.Type)
                 {
@@ -84,8 +77,8 @@ namespace Shapez2Multiplayer
                         break;
 
                     case EventType.Receive:
-                        OnMessage(netEvent.Packet);
-                        netEvent.Packet.Dispose();
+                        try { OnMessage(netEvent.Packet); }
+                        finally { netEvent.Packet.Dispose(); }
                         break;
                 }
             }

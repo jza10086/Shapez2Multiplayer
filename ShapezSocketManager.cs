@@ -1,12 +1,12 @@
 ﻿using Core.Localization;
-using K4os.Compression.LZ4;
+using System.IO;
 using Shapez2Multiplayer.Packets;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using Unity.Mathematics;
 using UnityEngine;
-using static Shapez2Multiplayer.Packets.ChunkedPacket;
+using Shapez2Multiplayer.Networking;
 
 namespace Shapez2Multiplayer
 {
@@ -14,38 +14,33 @@ namespace Shapez2Multiplayer
     {
         private List<ISocketManager> _socketManagers = new List<ISocketManager>();
         public IReadOnlyCollection<ISocketManager> SocketManagers => _socketManagers;
-        public IReadOnlyCollection<IConnection> Connected => _socketManagers.SelectMany(s => s.Connected).ToArray();
-        public List<IConnection> Connecting = new List<IConnection>();
-        public List<Tuple<IPacket, IConnection>> BufferedRecievePackets = new List<Tuple<IPacket, IConnection>>();
-        public List<IPacket> BufferedSendToAllPackets = new List<IPacket>();
-        public List<Tuple<IPacket, IConnection>> BufferedSendToAllExceptPackets = new List<Tuple<IPacket, IConnection>>();
-        public List<Tuple<IPacket, List<IConnection>>> BufferedSendToAllExceptListPackets = new List<Tuple<IPacket, List<IConnection>>>();
-        public List<Tuple<IPacket, IConnection>> BufferedSendToPackets = new List<Tuple<IPacket, IConnection>>();
-        public List<Tuple<IPacket, List<IConnection>>> BufferedSendToListPackets = new List<Tuple<IPacket, List<IConnection>>>();
-        public List<Tuple<IPacket, IConnection>> BufferedSendToAllFromPackets = new List<Tuple<IPacket, IConnection>>();
+        private IEnumerable<IConnection> Peers => _socketManagers.SelectMany(s => s.Connected);
+        public IReadOnlyCollection<IConnection> Connected => Peers.Where(c => c.Link.Ready && c.Link.Failure == null).ToArray();
+        public readonly List<IConnection> Connecting = new List<IConnection>();
+        private readonly Queue<(IConnection peer, byte[] bytes)> deferred = new Queue<(IConnection, byte[])>();
+        private int deferredBytes;
+        private readonly Dictionary<uint, long> loadingSince = new Dictionary<uint, long>();
+        public bool ResearchDirty = true;
+        public readonly SimulationClock Clock = new SimulationClock();
+        public void FlushTime()
+        {
+            if (Clock.Pending > 0) SendToAll(new SimulationStepPacket { TicksElapsed = Clock.Take(long.MaxValue) });
+        }
+
+        public void FlushResearch()
+        {
+            if (!ResearchDirty || Connecting.Count > 0 || Connected.Count == 0) return;
+            ResearchDirty = false;
+            SyncResearchTimer = 0;
+            FlushTime();
+            SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research!));
+        }
+
         public Dictionary<uint, OtherPlayerEntityPlacementDrawer> PlayersDrawers = new Dictionary<uint, OtherPlayerEntityPlacementDrawer>();
         public Dictionary<uint, OtherPlayerHUDBuildingMassSelection> PlayersBuildingMassSelections = new Dictionary<uint, OtherPlayerHUDBuildingMassSelection>();
         public Dictionary<uint, OtherPlayerHUDIslandMassSelection> PlayersIslandMassSelections = new Dictionary<uint, OtherPlayerHUDIslandMassSelection>();
-        public static readonly List<Type> AlwaysAllowedToSend = new List<Type>()
-        {
-            typeof(SavegamePacket),
-            typeof(PausePacket),
-            typeof(DisconnectReasonPacket),
-            typeof(UpdateConnectionInfoPacket),
-            typeof(ChunkedPacket),
-            typeof(ChunkReceivedPacket),
-            typeof(UniversalIDPacket)
-        };
-        public static readonly List<Type> AlwaysAllowedToRecieve = new List<Type>()
-        {
-            typeof(FinishedConnectingPacket),
-            typeof(PlayerInfoPacket),
-            typeof(ChunkedPacket),
-            typeof(ChunkReceivedPacket)
-        };
         public ShapezSocketManager(ISocketManager socketManager)
         {
-            socketManager.ConnectedEvent += OnConnected;
             socketManager.DisconnectedEvent += OnDisconnected;
             socketManager.MessageEvent += OnMessage;
             lock (_socketManagers)
@@ -55,7 +50,6 @@ namespace Shapez2Multiplayer
         }
         public void AddSocketManager(ISocketManager socketManager)
         {
-            socketManager.ConnectedEvent += OnConnected;
             socketManager.DisconnectedEvent += OnDisconnected;
             socketManager.MessageEvent += OnMessage;
             lock (_socketManagers)
@@ -73,35 +67,36 @@ namespace Shapez2Multiplayer
         }
         public void OnConnected(IConnection connection)
         {
+            Connecting.Add(connection);
+            FlushTime();
             Shapez2Multiplayer.logger.Info?.Log("Client connected: " + connection.UniversalId);
             HUDMultiplayerPausePanel.instance.AddPlayer(connection);
-            ChunkedPacket.ChunkedPacketCache.Add(connection.UniversalId, new Dictionary<uint, ChunkCacheData>());
             PlayersDrawers.Add(connection.UniversalId, Shapez2Multiplayer.CreateOtherPlayerEntityPlacementDrawer());
             PlayersBuildingMassSelections.Add(connection.UniversalId, HUDMultiplayerMassSelectionsHost.Instance.CreateOtherPlayerHUDBuildingMassSelection(connection));
             PlayersIslandMassSelections.Add(connection.UniversalId, HUDMultiplayerMassSelectionsHost.Instance.CreateOtherPlayerHUDIslandMassSelection(connection));
             if (!connection.Send(PacketExtensions.Encode(new UniversalIDPacket(connection.UniversalId)), Packets.Packet.UniversalID)) Shapez2Multiplayer.logger.Warning.Log($"Failed to send UniversalId Packet");
-            SendToAll(new UpdateConnectionInfoPacket(new List<InfoConnection>() { new InfoConnection(connection) }, new List<uint>()));
-            Connecting.Add(connection);
+            SendToAll(new UpdateConnectionInfoPacket(Connected.Select(c => new InfoConnection(c)).ToList(), new List<uint>()));
             if (Connecting.Count >= 1)
             {
                 SendToAllExcept(new PausePacket(true, new CombinedText("multiplayer.paused-dialog.description-waitingforplayer".T(), new RawText("\n"+string.Join(", ", Connecting.Select(c => c.Name))))), Connecting);
                 new PausePacket(true, new CombinedText("multiplayer.paused-dialog.description-waitingforplayer".T(), new RawText("\n" + string.Join(", ", Connecting.Select(c => c.Name))))).Handle(null);
             }
             Shapez2Multiplayer.YetToRecieveSavegame.Add(connection);
-            if (Shapez2Multiplayer.YetToRecieveSavegame.Count == 1) Shapez2Multiplayer.GameSessionOrchestrator.TrySaveCurrentAsync();
+            if (Shapez2Multiplayer.YetToRecieveSavegame.Count == 1 && !Shapez2Multiplayer.GameSessionOrchestrator!.TrySaveCurrentAsync())
+                connection.Link.Fail("Could not create the initial host snapshot");
         }
 
         public void OnDisconnected(IConnection connection)
         {
             Shapez2Multiplayer.logger.Info?.Log("Client disconnected: " + connection.UniversalId);
+            if (connection is ENetConnection) ENetConnection.NameCache.Remove(connection.Id);
+            if (connection is SteamConnection) SteamConnection.NameCache.Remove(connection.Id);
+            if (!PlayersDrawers.ContainsKey(connection.UniversalId)) return;
+            Shapez2Multiplayer.YetToRecieveSavegame.Remove(connection);
+            loadingSince.Remove(connection.UniversalId);
             HUDMultiplayerPausePanel.instance.RemovePlayer(connection);
-            ChunkedPacket.ChunkedPacketCache.Remove(connection.UniversalId);
-            ChunkedPacket.ToSend.RemoveAll(c => c.Item2 == connection);
-            if (ChunkedPacket.WaitingFromId.HasValue && ChunkedPacket.WaitingFromId.Value == connection.UniversalId)
-            {
-                ChunkedPacket.WaitingFromId = null;
-                if (ChunkedPacket.ToSend.Count > 0) ChunkedPacket.SendOne();
-            }
+            ActionSync.Forget(connection.UniversalId);
+            if (!Connected.Any(other => other != connection)) Clock.Take(long.MaxValue);
             PlayersDrawers.Remove(connection.UniversalId);
             PlayersBuildingMassSelections.Remove(connection.UniversalId);
             PlayersIslandMassSelections.Remove(connection.UniversalId);
@@ -119,132 +114,141 @@ namespace Shapez2Multiplayer
             if (reason.HasValue)
             {
                 SendTo(new DisconnectReasonPacket(reason.Value), connection);
-                lock (_socketManagers)
-                {
-                    foreach (var socketManager in _socketManagers) socketManager.Update();
-                }
+                connection.Link.Pump(PeerLink.Now);
             }
             connection.Close();
         }
 
-        public void OnMessage(IConnection connection, byte[] data)
+        public void PumpLinks()
         {
-            var compressedLength = data.Length;
-            data = LZ4Pickler.Unpickle(data);
-#if DEBUG
-            Shapez2Multiplayer.logger.Info?.Log($"Recieved Data Of Length: {data.Length}, Compressed {compressedLength}");
-#endif
-            var packet = PacketExtensions.Decode(data);
-            if (Connecting.Count > 0 && !AlwaysAllowedToRecieve.Contains(packet.GetType()))
+            foreach (var peer in Peers.ToArray())
             {
-                BufferedRecievePackets.Add(new Tuple<IPacket, IConnection>(packet, connection));
-                return;
+                // Once the last slice has been acknowledged, bound how long a
+                // stopped loader can keep the whole factory paused.
+                if (peer.Link.Idle && Connecting.Contains(peer))
+                {
+                    if (!loadingSince.TryGetValue(peer.UniversalId, out long started))
+                        loadingSince[peer.UniversalId] = PeerLink.Now;
+                    else if (PeerLink.Now - started > 180000) peer.Link.Fail("Snapshot load timed out");
+                }
+                else loadingSince.Remove(peer.UniversalId);
+                try { peer.Link.Pump(PeerLink.Now); }
+                catch (Exception ex) { peer.Link.Fail(ex.ToString()); }
+                if (peer.Link.Failure == null) continue;
+                if (!closing.Add(peer.UniversalId)) continue;
+                Shapez2Multiplayer.logger.Error.Log($"Disconnecting peer {peer.UniversalId}: {peer.Link.Failure}");
+                OnDisconnected(peer);
+                peer.Close();
             }
-            packet.Handle(connection);
         }
-        public bool SendToAll(IPacket packet)
+
+        private readonly HashSet<uint> closing = new HashSet<uint>();
+        public void OnMessage(IConnection connection, byte[] frame)
         {
-            if (Connecting.Count > 0 && !AlwaysAllowedToSend.Contains(packet.GetType()))
+            var link = connection.Link;
+            if (link.Failure != null) return;
+            try
             {
-                BufferedSendToAllPackets.Add(packet);
-                return true;
+                bool wasReady = link.Ready;
+                byte[]? data = link.Receive(frame, out bool transient);
+                if (!wasReady && link.Ready) OnConnected(connection);
+                if (data == null) return;
+                if (data.Length < 2 || data[0] != 0) throw new InvalidDataException("Unexpected routed packet");
+                Packet type = (Packet)data[1];
+                if (transient != (type == Packet.Cursor)) throw new InvalidDataException("Invalid message lane");
+                if (type == Packet.PlayerInfo || type == Packet.FinishedConnecting)
+                {
+                    if (!Connecting.Contains(connection)) throw new InvalidDataException("Duplicate session setup");
+                    PacketExtensions.Decode(data).Handle(connection);
+                    return;
+                }
+                if (!type.MayRelay() && type != Packet.PlayerAction && type != Packet.LevelUpPlayerLevelGoal)
+                    throw new InvalidDataException("Host-only packet");
+                if (Connecting.Contains(connection))
+                {
+                    if (type.IsPreview()) return;
+                    throw new InvalidDataException("Client is not ready");
+                }
+                if (type.IsPreview())
+                {
+                    if (Connecting.Count == 0) Dispatch(connection, data);
+                    return;
+                }
+                // Do not resolve coordinates until all earlier edits have executed.
+                if (deferred.Count >= 4096 || data.Length > PeerLink.MaxMessage - deferredBytes)
+                    throw new InvalidDataException("Pending command queue full");
+                deferred.Enqueue((connection, data));
+                deferredBytes += data.Length;
             }
-            var encoded = PacketExtensions.Encode(packet);
-            if (encoded == null) return true;
-            var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            bool success = true;
-            foreach (var connection in Connected)
+            catch (Exception ex) { link.Fail(ex.ToString()); }
+        }
+
+        public void ApplyPending()
+        {
+            if (Connecting.Count != 0) return;
+            for (int i = 0; i < 128 && deferred.Count != 0; i++)
             {
-                success = success && connection.Send(encoded, type);
+                var (peer, data) = deferred.Dequeue();
+                deferredBytes -= data.Length;
+                if (peer.Link.Failure == null && PlayersDrawers.ContainsKey(peer.UniversalId)) Dispatch(peer, data);
+            }
+            FlushResearch();
+        }
+
+        private void Dispatch(IConnection peer, byte[] data)
+        {
+            var type = (Packet)data[1];
+            try
+            {
+                var packet = PacketExtensions.Decode(data);
+                packet.Handle(peer);
+                // Relay the exact bytes, including configuration payloads and sender identity.
+                if (type.MayRelay())
+                {
+                    if (type == Packet.UpdateBuildingConfiguration) FlushTime();
+                    byte[] routed = PacketExtensions.WithOrigin(data, peer.UniversalId);
+                    Broadcast(routed, type, c => c != peer || type == Packet.UpdateBuildingConfiguration);
+                }
+            }
+            catch (StaleEditException ex)
+            {
+                Shapez2Multiplayer.logger.Warning?.Log($"Skipped stale {type}: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                if (type.IsPreview()) Shapez2Multiplayer.logger.Warning.Log($"Skipped {type}: {ex.Message}");
+                else peer.Link.Fail(ex.ToString());
+            }
+        }
+
+        private bool Broadcast(byte[] data, Packet type, Func<IConnection, bool>? include = null)
+        {
+            bool success = true;
+            foreach (var peer in Connected)
+            {
+                if (include != null && !include(peer)) continue;
+                if (Connecting.Contains(peer) && type != Packet.Savegame && type != Packet.UpdateConnectionInfo &&
+                    type != Packet.DisconnectReason && type != Packet.UniversalID) continue;
+                if (!peer.Send(data, type)) success = false;
             }
             return success;
         }
-        public void SendToAllExcept(IPacket packet, IConnection excluded)
+
+        private bool SendWhere(IPacket packet, Func<IConnection, bool>? include = null)
         {
-            if (Connecting.Count > 0 && !AlwaysAllowedToSend.Contains(packet.GetType()))
-            {
-                BufferedSendToAllExceptPackets.Add(new Tuple<IPacket, IConnection>(packet, excluded));
-                return;
-            }
-            if (!Connected.Any(connection => connection != excluded)) return;
-            var encoded = PacketExtensions.Encode(packet);
-            if (encoded == null) return;
             var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            foreach (var connection in Connected)
-            {
-                if (connection == excluded) continue;
-                if (!connection.Send(encoded, type)) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} to {connection.Name} because send failed");
-            }
+            if (type == Packet.UpdateBuildingConfiguration) FlushTime();
+            if (type.IsPreview() && Connecting.Count > 0) return false;
+            byte[]? data = PacketExtensions.Encode(packet);
+            return data == null || Broadcast(data, type, include);
         }
-        public void SendToAllFrom(IPacket packet, IConnection from)
-        {
-            if (Connecting.Count > 0 && !AlwaysAllowedToSend.Contains(packet.GetType()))
-            {
-                BufferedSendToAllFromPackets.Add(new Tuple<IPacket, IConnection>(packet, from));
-                return;
-            }
-            if (!Connected.Any(connection => connection != from)) return;
-            var encoded = PacketExtensions.Encode(packet, from.UniversalId);
-            if (encoded == null) return;
-            var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            foreach (var connection in Connected)
-            {
-                if (connection == from) continue;
-                if (!connection.Send(encoded, type)) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} to {connection.Name} because send failed");
-            }
-        }
-        public void SendToAllExcept(IPacket packet, List<IConnection> excluded)
-        {
-            if (Connecting.Count > 0 && !AlwaysAllowedToSend.Contains(packet.GetType()))
-            {
-                BufferedSendToAllExceptListPackets.Add(new Tuple<IPacket, List<IConnection>>(packet, excluded));
-                return;
-            }
-            if (!Connected.Any(connection => !excluded.Contains(connection))) return;
-            var encoded = PacketExtensions.Encode(packet);
-            if (encoded == null) return;
-            var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            foreach (var connection in Connected)
-            {
-                if (excluded.Contains(connection)) continue;
-                if (!connection.Send(encoded, type)) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} to {connection.Name} because send failed");
-            }
-        }
-        public void SendTo(IPacket packet, IConnection connection)
-        {
-            if (!Connected.Contains(connection) && !Connecting.Contains(connection)) return;
-            if (Connecting.Count > 0 && !AlwaysAllowedToSend.Contains(packet.GetType()))
-            {
-                BufferedSendToPackets.Add(new Tuple<IPacket, IConnection>(packet, connection));
-                return;
-            }
-            var encoded = PacketExtensions.Encode(packet);
-            if (encoded == null) return;
-            var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            if (!connection.Send(encoded, type)) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} to {connection.Name} because send failed");
-        }
-        public void SendTo(IPacket packet, List<IConnection> connections)
-        {
-            if (Connecting.Count > 0 && !AlwaysAllowedToSend.Contains(packet.GetType()))
-            {
-                BufferedSendToListPackets.Add(new Tuple<IPacket, List<IConnection>>(packet, connections));
-                return;
-            }
-            var encoded = PacketExtensions.Encode(packet);
-            if (encoded == null) return;
-            var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            foreach (var connection in connections)
-            {
-                if (!Connected.Contains(connection) && !Connecting.Contains(connection)) continue;
-                if (!connection.Send(encoded, type)) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} to {connection.Name} because send failed");
-            }
-        }
+
+        public bool SendToAll(IPacket packet) => SendWhere(packet);
+        public void SendToAllExcept(IPacket packet, IConnection excluded) => SendWhere(packet, c => c != excluded);
+        public void SendToAllExcept(IPacket packet, List<IConnection> excluded) => SendWhere(packet, c => !excluded.Contains(c));
+        public void SendTo(IPacket packet, IConnection peer) => SendWhere(packet, c => c == peer);
+        public void SendTo(IPacket packet, List<IConnection> peers) => SendWhere(packet, peers.Contains);
+
         public void ForceUpdateCursor()
         {
             SyncCursorTimer = 0.0f;
@@ -272,10 +276,11 @@ namespace Shapez2Multiplayer
         float SyncLobbyDataTimer = 0.0f;
         float SyncCursorTimer = 0.0f;
         const float PING_UPDATE_TIME = 5.0f;
-        const float SYNC_RESEARCH_TIME = 60.0f * 3f;
+        const float SYNC_RESEARCH_TIME = 5f;
         const float SYNC_MASS_SELECTIONS_TIME = 1.0f;
         const float SYNC_LOBBY_DATA_TIME = 60.0f * 5f;
         const float SYNC_CURSOR_TIME = 0.1f;
+        float cursorHeartbeat;
         CursorHoverState? LastCursorState;
         float3? LastCursorWorldPosition;
         short? LastViewportIslandLayer;
@@ -291,18 +296,16 @@ namespace Shapez2Multiplayer
                     if (sm.Valid) sm.Update();
                 }
             }
-            PingUpdateTimer += Time.deltaTime;
+            PumpLinks();
+            if (Connecting.Count > 0 || Connected.Count == 0) return;
+            PingUpdateTimer += Time.unscaledDeltaTime;
             if (PingUpdateTimer >= PING_UPDATE_TIME)
             {
                 PingUpdateTimer = 0.0f;
                 SendToAll(new UpdateConnectionInfoPacket(Connected.Select(c => new InfoConnection(c)).ToList(), new List<uint>()));
             }
-            SyncResearchTimer += Time.deltaTime;
-            if (SyncResearchTimer >= SYNC_RESEARCH_TIME)
-            {
-                SyncResearchTimer = 0.0f;
-                SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research));
-            }
+            SyncResearchTimer += Time.unscaledDeltaTime;
+            if (SyncResearchTimer >= SYNC_RESEARCH_TIME) ResearchDirty = true;
             MassSelectionsTimer += Time.deltaTime;
             if (MassSelectionsTimer >= SYNC_MASS_SELECTIONS_TIME)
             {
@@ -316,13 +319,15 @@ namespace Shapez2Multiplayer
                 SyncLobbyDataTimer = 0.0f;
                 MultiplayerCore.RefreshLobbyData();
             }
-            SyncCursorTimer += Time.deltaTime;
+            cursorHeartbeat += Time.unscaledDeltaTime;
+            SyncCursorTimer += Time.unscaledDeltaTime;
             if (SyncCursorTimer >= SYNC_CURSOR_TIME)
             {
                 SyncCursorTimer = 0.0f;
                 var cursorState = Shapez2Multiplayer.GameCursorManager._State;
-                if (ScreenUtils.TryGetWorldCoordinate(Shapez2Multiplayer.GameSessionOrchestrator.Viewport, Shapez2Multiplayer.GameSessionOrchestrator.Viewport.CursorScreenPosition, out var cursorWorldPosition) && (cursorState != LastCursorState || !((float3)cursorWorldPosition).Equals(LastCursorWorldPosition)))
+                if (ScreenUtils.TryGetWorldCoordinate(Shapez2Multiplayer.GameSessionOrchestrator.Viewport, Shapez2Multiplayer.GameSessionOrchestrator.Viewport.CursorScreenPosition, out var cursorWorldPosition) && (cursorHeartbeat >= 1f || cursorState != LastCursorState || !((float3)cursorWorldPosition).Equals(LastCursorWorldPosition)))
                 {
+                    cursorHeartbeat = 0;
                     LastCursorState = cursorState;
                     LastCursorWorldPosition = (float3)cursorWorldPosition;
                     SendToAll(new CursorPacket((float3)cursorWorldPosition, cursorState));
@@ -340,42 +345,6 @@ namespace Shapez2Multiplayer
                     SendToAll(new ViewportPropertyChangedPacket(viewportIslandLayer, viewportBuildingLayer, viewportShowAllBuildingLayers, viewportShowAllIslandLayers));
                 }
             }
-            if (Connecting.Count > 0) return;
-            foreach (var packet in BufferedRecievePackets)
-            {
-                packet.Item1.Handle(packet.Item2);
-            }
-            BufferedRecievePackets.Clear();
-            foreach (var packet in BufferedSendToAllPackets)
-            {
-                SendToAll(packet);
-            }
-            BufferedSendToAllPackets.Clear();
-            foreach (var packet in BufferedSendToAllExceptPackets)
-            {
-                SendToAllExcept(packet.Item1, packet.Item2);
-            }
-            BufferedSendToAllExceptPackets.Clear();
-            foreach (var packet in BufferedSendToAllExceptListPackets)
-            {
-                SendToAllExcept(packet.Item1, packet.Item2);
-            }
-            BufferedSendToAllExceptListPackets.Clear();
-            foreach (var packet in BufferedSendToPackets)
-            {
-                SendTo(packet.Item1, packet.Item2);
-            }
-            BufferedSendToPackets.Clear();
-            foreach (var packet in BufferedSendToListPackets)
-            {
-                SendTo(packet.Item1, packet.Item2);
-            }
-            BufferedSendToListPackets.Clear();
-            foreach (var packet in BufferedSendToAllFromPackets)
-            {
-                SendToAllFrom(packet.Item1, packet.Item2);
-            }
-            BufferedSendToAllFromPackets.Clear();
         }
     }
 }

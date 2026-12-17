@@ -1,5 +1,5 @@
 ﻿using ENet;
-using K4os.Compression.LZ4;
+using Shapez2Multiplayer.Networking;
 using Shapez2Multiplayer.Packets;
 using System;
 using System.Collections.Generic;
@@ -10,20 +10,15 @@ namespace Shapez2Multiplayer
     {
         public Peer Peer;
         public static readonly Dictionary<uint, string> NameCache = new Dictionary<uint, string>();
-        public ENetConnection(Peer peer)
+        public ENetConnection(Peer peer, bool host = false)
         {
             Peer = peer;
-        }
-        public bool Host { get; }
-        public ENetConnection(Peer peer, bool host)
-        {
-            Peer = peer;
-            Host = host;
-            if (host) UniversalId = 0;
+            Link = new PeerLink(Transmit);
+            UniversalId = host ? 0 : MultiplayerCore.CurrentUniversalId++;
         }
 
         public uint Id { get => Peer.ID; }
-        public uint UniversalId { get; } = MultiplayerCore.CurrentUniversalId++;
+        public uint UniversalId { get; }
         public string? Name => NameCache.GetValueOrDefault(Id, $"Player {UniversalId}");
         public int Ping => (int)Peer.RoundTripTime;
 
@@ -32,18 +27,16 @@ namespace Shapez2Multiplayer
             Peer.Disconnect(0);
         }
 
-        public bool Send(byte[] data, Packets.Packet type)
+        public PeerLink Link { get; }
+        public bool Send(byte[] data, Packets.Packet type) => Link.Enqueue(data, type == Packets.Packet.Cursor);
+
+        private bool Transmit(byte[] frame, bool reliable)
         {
-            var compressed = LZ4Pickler.Pickle(data);
-            if (compressed.Length > ChunkedPacket.ChunkThreshold)
-            {
-                Shapez2Multiplayer.logger.Warning.Log($"Packet too large, sending as chunked");
-                ChunkedPacket.Send(compressed, this, type);
-                return true;
-            }
-            ENet.Packet packet = new ENet.Packet();
-            packet.Create(compressed);
-            return Peer.Send(0, ref packet);
+            var packet = new ENet.Packet();
+            packet.Create(frame, reliable ? PacketFlags.Reliable : PacketFlags.None);
+            if (Peer.Send((byte)(reliable ? 0 : 1), ref packet)) return true;
+            packet.Dispose();
+            return false;
         }
 
         public static implicit operator Peer(ENetConnection connection) => connection.Peer;

@@ -21,51 +21,33 @@ namespace Shapez2Multiplayer
         }
         public static void OnPlacementDataChanged(IPlacementData placementData, PlacementInputHolder placementInput)
         {
+            if (!MultiplayerCore.InLobby) return;
             var packet = new PlacementIndicatorDataPacket(placementData, placementInput);
-            var previousChunkedPackets = ChunkedPacket.ToSend.Where(c => c.Item3 == Packet.PlacementIndicatorData).Select(c => c.Item1.Id).Distinct().ToList();
-            MultiplayerCore.SendToAll(packet);
-            if (packet.Result)
-            {
-                foreach (var chunkId in previousChunkedPackets)
-                {
-                    ChunkedPacket.Cancel(chunkId);
-                }
-            }
+            if (MultiplayerCore.SendToAll(packet)) packet.MarkSent();
+        }
+        public static void MarkResearchDirty()
+        {
+            if (MultiplayerCore.socketManager != null) MultiplayerCore.socketManager.ResearchDirty = true;
         }
         public static void OnResearchLinearUpgradeManagerChanged(ResearchLinearUpgradeId researchLinearUpgradeId, int level)
         {
-            if (!MultiplayerCore.Hosting) throw new Exception("OnResearchLinearUpgradeManagerChanged Should Only Be Called On Host");
-            MultiplayerCore.socketManager.SyncResearchTimer = 0.0f;
-            MultiplayerCore.socketManager.SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research));
+            MarkResearchDirty();
         }
         public static void OnResearchPlayerLevelManagerChanged()
         {
-            if (!MultiplayerCore.Hosting) throw new Exception("OnResearchPlayerLevelManagerChanged Should Only Be Called On Host");
-            MultiplayerCore.socketManager.SyncResearchTimer = 0.0f;
-            MultiplayerCore.socketManager.SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research));
+            MarkResearchDirty();
         }
         public static void OnResearchPlayerLevelGoalManagerChanged()
         {
-            if (!MultiplayerCore.Hosting) throw new Exception("OnResearchPlayerLevelGoalManagerChanged Should Only Be Called On Host");
-            MultiplayerCore.socketManager.SyncResearchTimer = 0.0f;
-            MultiplayerCore.socketManager.SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research));
-        }
-        public static void OnResearchPlayerLevelGoalManagerLeveledUpClient(PlayerLevelGoalId goalId, int level)
-        {
-            if (!MultiplayerCore.Client) throw new Exception("OnResearchPlayerLevelGoalManagerChanged Should Only Be Called On Client");
-            MultiplayerCore.connectionManager.Send(new LevelUpPlayerLevelGoalPacket(goalId));
+            MarkResearchDirty();
         }
         public static void OnResearchUnlockProgressManagerChanged()
         {
-            if (!MultiplayerCore.Hosting) throw new Exception("OnResearchUnlockProgressManagerChanged Should Only Be Called On Host");
-            MultiplayerCore.socketManager.SyncResearchTimer = 0.0f;
-            MultiplayerCore.socketManager.SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research));
+            MarkResearchDirty();
         }
         public static void OnResearchUnlockManagerResearchManuallyUnlockedByPlayer(IResearchUpgrade upgrade)
         {
-            if (!MultiplayerCore.Hosting) throw new Exception("OnResearchUnlockManagerResearchManuallyUnlockedByPlayer Should Only Be Called On Host");
-            MultiplayerCore.socketManager.SyncResearchTimer = 0.0f;
-            MultiplayerCore.socketManager.SendToAll(new SyncResearchManagerPacket(Shapez2Multiplayer.Research));
+            MarkResearchDirty();
         }
         public static void OnPlayerInteractionStateChanged()
         {

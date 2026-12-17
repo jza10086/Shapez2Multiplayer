@@ -8,8 +8,7 @@ namespace Shapez2Multiplayer.Packets
     {
         Savegame,
         PlayerAction,
-        SendToAll,
-        Pause,
+        Pause = 3,
         FinishedConnecting,
         PlayerInfo,
         DisconnectReason,
@@ -20,24 +19,41 @@ namespace Shapez2Multiplayer.Packets
         UniversalID,
         UpdateBuildingMassSelection,
         UpdateIslandMassSelection,
-        Chunked,
-        ChunkReceived,
-        Cursor,
+        Cursor = 16, // 14 and 15 belonged to protocol 1 chunk packets
         LevelUpPlayerLevelGoal,
         ViewportPropertyChanged,
         PlayerInteractionStateChanged,
         UpdateBuildingConfiguration,
         UpdateWaypoint,
-        DeleteWaypoint
+        DeleteWaypoint,
+        SimulationStep
     }
     public static class PacketExtensions
     {
+        public static bool IsPreview(this Packet type) =>
+            type == Packet.Cursor || type == Packet.ViewportPropertyChanged || type == Packet.PlacementIndicatorData ||
+            type == Packet.UpdateBuildingMassSelection || type == Packet.UpdateIslandMassSelection ||
+            type == Packet.PlayerInteractionStateChanged;
+
+        public static bool MayRelay(this Packet type) => type.IsPreview() || type == Packet.PinChange ||
+            type == Packet.UpdateWaypoint || type == Packet.DeleteWaypoint || type == Packet.UpdateBuildingConfiguration;
+
+        public static byte[] WithOrigin(byte[] data, uint from)
+        {
+            if (data.Length < 2 || data[0] != 0) throw new InvalidDataException("Invalid relay source");
+            var routed = new byte[data.Length + 4];
+            routed[0] = 1;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(routed.AsSpan(1), from);
+            Buffer.BlockCopy(data, 1, routed, 5, data.Length - 1);
+            return routed;
+        }
+
         public static Type GetType(this Packet packet) =>
             packet switch
             {
+                Packet.SimulationStep => typeof(SimulationStepPacket),
                 Packet.Savegame => typeof(SavegamePacket),
                 Packet.PlayerAction => typeof(PlayerActionPacket),
-                Packet.SendToAll => typeof(SendToAllPacket),
                 Packet.Pause => typeof(PausePacket),
                 Packet.FinishedConnecting => typeof(FinishedConnectingPacket),
                 Packet.PlayerInfo => typeof(PlayerInfoPacket),
@@ -49,8 +65,6 @@ namespace Shapez2Multiplayer.Packets
                 Packet.UniversalID => typeof(UniversalIDPacket),
                 Packet.UpdateBuildingMassSelection => typeof(UpdateBuildingMassSelectionPacket),
                 Packet.UpdateIslandMassSelection => typeof(UpdateIslandMassSelectionPacket),
-                Packet.Chunked => typeof(ChunkedPacket),
-                Packet.ChunkReceived => typeof(ChunkReceivedPacket),
                 Packet.Cursor => typeof(CursorPacket),
                 Packet.LevelUpPlayerLevelGoal => typeof(LevelUpPlayerLevelGoalPacket),
                 Packet.ViewportPropertyChanged => typeof(ViewportPropertyChangedPacket),
@@ -62,9 +76,9 @@ namespace Shapez2Multiplayer.Packets
             };
         public static Packet GetFromType(Type type)
         {
+            if (type == typeof(SimulationStepPacket)) return Packet.SimulationStep;
             if (type == typeof(SavegamePacket)) return Packet.Savegame;
             else if (type == typeof(PlayerActionPacket)) return Packet.PlayerAction;
-            else if (type == typeof(SendToAllPacket)) return Packet.SendToAll;
             else if (type == typeof(PausePacket)) return Packet.Pause;
             else if (type == typeof(FinishedConnectingPacket)) return Packet.FinishedConnecting;
             else if (type == typeof(PlayerInfoPacket)) return Packet.PlayerInfo;
@@ -76,8 +90,6 @@ namespace Shapez2Multiplayer.Packets
             else if (type == typeof(UniversalIDPacket)) return Packet.UniversalID;
             else if (type == typeof(UpdateBuildingMassSelectionPacket)) return Packet.UpdateBuildingMassSelection;
             else if (type == typeof(UpdateIslandMassSelectionPacket)) return Packet.UpdateIslandMassSelection;
-            else if (type == typeof(ChunkedPacket)) return Packet.Chunked; 
-            else if (type == typeof(ChunkReceivedPacket)) return Packet.ChunkReceived;
             else if (type == typeof(CursorPacket)) return Packet.Cursor;
             else if (type == typeof(LevelUpPlayerLevelGoalPacket)) return Packet.LevelUpPlayerLevelGoal;
             else if (type == typeof(ViewportPropertyChangedPacket)) return Packet.ViewportPropertyChanged;
@@ -103,7 +115,7 @@ namespace Shapez2Multiplayer.Packets
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, true);
             from = null;
             if (reader.ReadBoolean()) from = reader.ReadUInt32();
-            var packet = GetPacket((Packet)stream.ReadByte());
+            var packet = GetPacket((Packet)reader.ReadByte());
             packet.Decode(stream);
             return packet;
         }

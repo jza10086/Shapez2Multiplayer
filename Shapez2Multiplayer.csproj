@@ -3,19 +3,20 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <Nullable>enable</Nullable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tmp/**</DefaultItemExcludes>
+    <SPZ2_UILIB Condition="'$(SPZ2_UILIB)' == ''">$(SPZ2_PERSISTENT)\mods\Shapez2UILib\Shapez2UILib.dll</SPZ2_UILIB>
 	<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
   <ItemGroup>
 	  <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3">
 		  <PrivateAssets>all</PrivateAssets>
-		  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		  <IncludeAssets>build; analyzers; buildtransitive</IncludeAssets>
 	  </PackageReference>
 	<PackageReference Include="HarmonyX" Version="2.16.1">
 		<IncludeAssets>compile</IncludeAssets>
 	</PackageReference>
 	<PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
-	<PackageReference Include="K4os.Hash.xxHash" Version="1.0.8" />
   </ItemGroup>
 
   <ItemGroup>
@@ -179,18 +180,14 @@
 		  <Private>False</Private>
 	  </Reference>
 	  <Reference Include="Shapez2UILib">
-		  <HintPath>$(SPZ2_PERSISTENT)\mods\Shapez2UILib\Shapez2UILib.dll</HintPath>
+		  <HintPath>$(SPZ2_UILIB)</HintPath>
 		  <Private>False</Private>
 	  </Reference>
   </ItemGroup>
 
-	<PropertyGroup Condition="'$(Configuration)' == 'Debug'">
-		<UiLibModId>local:Shapez2UILib</UiLibModId>
-	</PropertyGroup>
-
-	<PropertyGroup Condition="'$(Configuration)' == 'Release'">
-		<UiLibModId>steam:3735218203</UiLibModId>
-	</PropertyGroup>
+  <PropertyGroup>
+    <UiLibModId Condition="'$(UiLibModId)' == ''">steam:3735218203</UiLibModId>
+  </PropertyGroup>
 
 	<Target Name="GenerateModJson" AfterTargets="Build">
 
@@ -209,6 +206,7 @@
 	</Target>
 
   <ItemGroup>
+	<None Update="LICENSE" CopyToOutputDirectory="PreserveNewest" />
 	<None Update="ENet-CSharp.dll">
 	  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	</None>
@@ -227,12 +225,9 @@
   </ItemGroup>
 
   <PropertyGroup>
-	<OutputPath>$(SPZ2_PERSISTENT)\mods\Shapez2Multiplayer</OutputPath>
+	<OutputPath>bin\$(Configuration)\Shapez2Multiplayer</OutputPath>
 	<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
 	<AssemblyVersion></AssemblyVersion>
   </PropertyGroup>
 
-	<Target Name="SteamPublish">
-		<Exec Command="sh .\Steam\SteamPublish.sh &quot;$(OutputPath)" />
-	</Target>
 </Project>

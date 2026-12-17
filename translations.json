@@ -8,9 +8,13 @@
     "menu.multiplayer.error-load-sessions": "Failed to load sessions.",
     "menu.multiplayer.no-sessions": "No sessions found. Use <gl>REFRESH</gl> in the top right to search again.",
     "menu.multiplayer.session-load-fail": "Failed to load session data",
+    "multiplayer.edit-rejected": "The host could not apply that edit. Check the target and try again.",
+    "multiplayer.resync": "RELOAD HOST SAVE",
+    "multiplayer.disconnected-dialog.description-resync": "Your map differs from the host. Rejoin to load a fresh copy.",
     "multiplayer.host": "HOST",
     "multiplayer.stophosting": "STOP HOSTING",
     "multiplayer.inlobby": "IN LOBBY",
+    "multiplayer.goto": "GO TO",
     "multiplayer.kick": "KICK",
     "multiplayer.disconnected-dialog.title": "DISCONNECTED",
     "multiplayer.disconnected-dialog.description-timedout": "Timed out",
@@ -25,7 +29,7 @@
     "multiplayer.connecting-dialog.description": "Please wait...",
     "multiplayer.connecting-dialog.recieving-data": "Receiving Data...",
     "multiplayer.connecting-dialog.cancel": "CANCEL",
-    "multiplayer.report-issue": "REPORT ISSUE",
+    "multiplayer.github": "GITHUB",
     "multiplayer.invite": "INVITE",
     "multiplayer.player-lost-connection": "<player-name/> lost connection."
   }

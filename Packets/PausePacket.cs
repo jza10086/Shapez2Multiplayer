@@ -35,9 +35,10 @@ namespace Shapez2Multiplayer.Packets
         public static HUDDialogSimpleInfo? Dialog;
         public void Handle(IConnection? connection, InfoConnection? routedFrom = null)
         {
+            if (!Pause && MultiplayerCore.Client) MultiplayerCore.connectionManager!.ForceUpdateCursor();
             Shapez2Multiplayer.BypassSimulationSpeedCheck = true;
-            Shapez2Multiplayer.SimulationSpeed.IsPaused = Pause;
-            Shapez2Multiplayer.BypassSimulationSpeedCheck = false;
+            try { Shapez2Multiplayer.SimulationSpeed!.IsPaused = Pause; }
+            finally { Shapez2Multiplayer.BypassSimulationSpeedCheck = false; }
             if (Pause)
             {
                 if (PauseReason != null)

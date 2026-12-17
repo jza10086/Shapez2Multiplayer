@@ -24,6 +24,7 @@ namespace Shapez2Multiplayer.Packets
                 return;
             }
             MultiplayerCore.socketManager.Connecting.Remove(connection);
+            MultiplayerEvents.MarkResearchDirty();
             if (MultiplayerCore.socketManager.Connecting.Count == 0)
             {
                 MultiplayerCore.socketManager.SendToAll(new PausePacket(false));

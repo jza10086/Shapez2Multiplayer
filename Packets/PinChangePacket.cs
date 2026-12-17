@@ -32,14 +32,13 @@ namespace Shapez2Multiplayer.Packets
         public void Handle(IConnection? connection, InfoConnection? routedFrom = null)
         {
             Shapez2Multiplayer.IgnorePinEvents = true;
-            if (Remove)
+            try
             {
-                if (!Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer.HUDData.Pins.TryUnpin(Pin)) Shapez2Multiplayer.logger.Warning.Log("Failed To Unpin, Likely Desync");
-            } else
-            {
-                if (!Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer.HUDData.Pins.TryPin(Pin)) Shapez2Multiplayer.logger.Warning.Log("Failed To Pin, Likely Desync");
+                var pins = Shapez2Multiplayer.GameSessionOrchestrator!.LocalPlayer.HUDData.Pins;
+                if (Remove) pins.TryUnpin(Pin);
+                else pins.TryPin(Pin);
             }
-            Shapez2Multiplayer.IgnorePinEvents = false;
+            finally { Shapez2Multiplayer.IgnorePinEvents = false; }
         }
     }
 }

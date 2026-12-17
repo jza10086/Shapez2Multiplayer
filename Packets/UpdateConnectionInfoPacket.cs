@@ -16,12 +16,12 @@ namespace Shapez2Multiplayer.Packets
         public void Decode(Stream stream)
         {
             using BinaryReader reader = new BinaryReader(stream);
-            var length = reader.ReadInt32();
+            var length = Encoding.ReadCount(reader, 13);
             for (int i = 0; i < length; i++)
             {
                 UpdateConnections.Add(InfoConnection.Decode(stream));
             }
-            length = reader.ReadInt32();
+            length = Encoding.ReadCount(reader, 4);
             for (int i = 0; i < length; i++)
             {
                 DeleteConnections.Add(reader.ReadUInt32());

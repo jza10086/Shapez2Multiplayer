@@ -12,6 +12,7 @@ namespace Shapez2Multiplayer.Packets
     public class SyncResearchManagerPacket : IPacket
     {
         public ResearchManager.SerializedData ResearchManagerSerializedData;
+        private int buildings = -1, islands = -1;
         public SyncResearchManagerPacket() { }
         public SyncResearchManagerPacket(ResearchManager.SerializedData researchManagerSerializedData)
         {
@@ -20,15 +21,23 @@ namespace Shapez2Multiplayer.Packets
         public SyncResearchManagerPacket(ResearchManager researchManager)
         {
             ResearchManagerSerializedData = Encoding.SerializeResearchManager(researchManager);
+            buildings = Shapez2Multiplayer.MapModel!.BuildingCount;
+            islands = Shapez2Multiplayer.MapModel.IslandCount;
         }
 
         public void Decode(Stream stream)
         {
+            using var reader = new BinaryReader(stream);
+            buildings = reader.ReadInt32();
+            islands = reader.ReadInt32();
             ResearchManagerSerializedData = Encoding.DecodeResearchManagerSerializedData(stream);
         }
 
         public bool Encode(Stream stream)
         {
+            using var writer = new BinaryWriter(stream);
+            writer.Write(buildings);
+            writer.Write(islands);
             Encoding.Encode(ResearchManagerSerializedData, stream);
             return true;
         }
@@ -39,7 +48,15 @@ namespace Shapez2Multiplayer.Packets
                 Shapez2Multiplayer.logger.Warning.Log("Tried to handle SyncResearchManagerPacket on server");
                 return;
             }
-            var researchManager = Shapez2Multiplayer.Research;
+            var map = Shapez2Multiplayer.MapModel!;
+            if (buildings != map.BuildingCount || islands != map.IslandCount)
+                throw new MapDivergenceException($"Host snapshot differs: {buildings} buildings, {islands} islands");
+            var researchManager = Shapez2Multiplayer.Research!;
+            int levelTarget = ResearchManagerSerializedData.PlayerLevel.Level;
+            if (levelTarget < 0 || levelTarget > 100000) throw new InvalidDataException("Invalid operator level");
+            // Deliver new level rewards before reconciling balances, never after.
+            while (researchManager.PlayerLevel.Level < levelTarget) researchManager.PlayerLevel.GrantPlayerLevel();
+            if (researchManager.PlayerLevel.Level > levelTarget) researchManager.PlayerLevel.SetLevel(levelTarget);
             foreach (var id in ResearchManagerSerializedData.ResearchProgress.UnlockedUpgradeIds)
             {
                 var upgradeId = new Game.Core.Research.ResearchUpgradeId(id);
@@ -47,23 +64,22 @@ namespace Shapez2Multiplayer.Packets
                 {
                     var upgrade = researchManager.Layout.GetUpgrade(upgradeId);
                     researchManager.UnlockManager._OnPlayerAboutToUnlockResearch.Invoke(upgrade);
-                    researchManager.UnlockManager.TryUnlock(upgrade, true);
-                    researchManager.UnlockManager._OnResearchManuallyUnlockedByPlayer.Invoke(upgrade);
+                    if (researchManager.UnlockManager.TryUnlock(upgrade, true))
+                        researchManager.UnlockManager._OnResearchManuallyUnlockedByPlayer.Invoke(upgrade);
                 }
             }
-            var ShapeIdManager = researchManager.ShapeStorage.ShapeIdManager;
+            var storage = researchManager.ShapeStorage;
+            var amounts = new Dictionary<UnifiedShapeId, ulong>();
             foreach (var kvp in ResearchManagerSerializedData.Shapes.StoredShapes)
             {
-                var shapeId = ShapeIdManager.Resolve(kvp.Key);
-                var current = researchManager.ShapeStorage.GetAmount(shapeId);
-                if (current < (ulong)kvp.Value)
-                {
-                    researchManager.ShapeStorage.Add(shapeId, (ulong)kvp.Value - current);
-                } else if (current > (ulong)kvp.Value)
-                {
-                    researchManager.ShapeStorage.TryTake(shapeId, current - (ulong)kvp.Value);
-                }
+                if (kvp.Value < 0) throw new InvalidDataException("Negative shape amount");
+                amounts.Add(new UnifiedShapeId(storage.ShapeIdManager.Resolve(kvp.Key)), (ulong)kvp.Value);
             }
+            // Set balances without emitting delivery events and granting progress twice.
+            foreach (var id in new List<UnifiedShapeId>(storage.StoredShapes.Keys))
+                if (!amounts.ContainsKey(id) && storage.GetAmount(id) != 0) storage.Set(id, 0UL);
+            foreach (var item in amounts)
+                if (storage.GetAmount(item.Key) != item.Value) storage.Set(item.Key, item.Value);
             researchManager.BlueprintCurrencyManager.SetBlueprintCurrency(ResearchManagerSerializedData.BlueprintCurrency.BlueprintCurrency);
             researchManager.BlueprintCurrencyManager.TotalAmountSpent = ResearchManagerSerializedData.BlueprintCurrency.TotalAmountSpent;
             if (researchManager.PointStorage.Points.Amount != ResearchManagerSerializedData.PointCurrency.Points) researchManager.PointStorage.Set(new ResearchPointCurrency(ResearchManagerSerializedData.PointCurrency.Points));
@@ -74,17 +90,7 @@ namespace Shapez2Multiplayer.Packets
                 if (!researchManager.LinearUpgradeManager.Levels.TryGetValue(linearUpgradeId, out int level) || level != kvp.Value)
                 {
                     researchManager.LinearUpgradeManager.SetLevel(linearUpgradeId, kvp.Value);
-                    //if (researchManager.LinearUpgradeManager.TryGetUpgrade(linearUpgradeId, out var _Upgrade))
-                    //{
-                    //    Shapez2Multiplayer.PassiveEventBus.Emit<PlayerUpgradedLinearUpgradeEvent>(new PlayerUpgradedLinearUpgradeEvent(Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer, _Upgrade));
-                    //    Shapez2Multiplayer.HudEvents.ShowEpicNotification.Invoke(new HUDEpicNotificationData("research.research-linear-upgrade-improved-notification.title".T(),
-                    //    "research.research-linear-upgrade-improved-notification.description".T().Bind("name", _Upgrade.Title).Bind("level", StringFormatting.FormatGenericCount(kvp.Value + 1))));
-                    //}
                 }
-            }
-            for (int i = researchManager.PlayerLevel.Level; i < ResearchManagerSerializedData.PlayerLevel.Level; i++)
-            {
-                researchManager.PlayerLevel.GrantPlayerLevel();
             }
             var levels = researchManager.PlayerLevelGoals.Levels;
             var ResearchPlayerLevelGoalManagerOnLeveledUp = researchManager.PlayerLevelGoals._OnLeveledUp;
@@ -95,18 +101,6 @@ namespace Shapez2Multiplayer.Packets
                 var currentLevel = researchManager.PlayerLevelGoals.GetLevel(levelGoalId);
                 if (currentLevel < kvp.Value)
                 {
-                    //for (int i = currentLevel; i < kvp.Value; i++)
-                    //{
-                    //    if (!researchManager.PlayerLevelGoals.TryLevelUp(levelGoalId))
-                    //    {
-                    //        Shapez2Multiplayer.logger.Warning.Log("Failed To Level Up, Likely Desync");
-                    //        break;
-                    //    }
-                    //    else
-                    //    {
-                    //        Shapez2Multiplayer.GameSessionOrchestratorDependencyContainer.Resolve<IUISoundPlayer>().PlayResearchUnlocked();
-                    //    }
-                    //}
                     levels[levelGoalId] = kvp.Value;
                     ResearchPlayerLevelGoalManagerOnLeveledUp.Invoke(levelGoalId, kvp.Value);
                     ResearchPlayerLevelGoalManagerOnChanged.Invoke();

@@ -10,6 +10,7 @@ namespace Shapez2Multiplayer
         public int Ping { get; }
         public string Name => $"Player {UniversalId}";
 
+        Networking.PeerLink Link { get; }
         public void Close();
         public bool Send(byte[] data, Packet packet);
     }

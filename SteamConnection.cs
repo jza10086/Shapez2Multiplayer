@@ -1,4 +1,4 @@
-﻿using K4os.Compression.LZ4;
+﻿using Shapez2Multiplayer.Networking;
 using Shapez2Multiplayer.Packets;
 using Steamworks.Data;
 using System.Collections.Generic;
@@ -10,13 +10,15 @@ namespace Shapez2Multiplayer
         public Connection Connection;
         public static readonly Dictionary<uint, string> NameCache = new Dictionary<uint, string>();
 
-        public SteamConnection(Connection connection)
+        public SteamConnection(Connection connection, bool host = false)
         {
             Connection = connection;
+            Link = new PeerLink(Transmit);
+            UniversalId = host ? 0 : MultiplayerCore.CurrentUniversalId++;
         }
 
         public uint Id { get => Connection.Id; set => Connection.Id = value; }
-        public uint UniversalId { get; } = MultiplayerCore.CurrentUniversalId++;
+        public uint UniversalId { get; }
         public int Ping => Connection.QuickStatus().Ping;
 
         public string? Name => NameCache.GetValueOrDefault(Id, $"Player {UniversalId}");
@@ -26,21 +28,15 @@ namespace Shapez2Multiplayer
             Connection.Close();
         }
 
-        public bool Send(byte[] data, Packet packet)
+        public PeerLink Link { get; }
+        public bool Send(byte[] data, Packets.Packet type) => Link.Enqueue(data, type == Packets.Packet.Cursor);
+
+        private bool Transmit(byte[] frame, bool reliable)
         {
-            var compressed = LZ4Pickler.Pickle(data);
-            if (compressed.Length > ChunkedPacket.ChunkThreshold)
-            {
-                Shapez2Multiplayer.logger.Warning.Log($"Packet too large, sending as chunked");
-                ChunkedPacket.Send(compressed, this, packet);
-                return true;
-            }
-            var result = Connection.SendMessage(compressed);
-            if (result != Steamworks.Result.OK)
-            {
-                Shapez2Multiplayer.logger.Warning.Log($"Failed to send steam packet with error {result}");
-            }
-            return result == Steamworks.Result.OK;
+            var result = Connection.SendMessage(frame, reliable ? SendType.Reliable : SendType.Unreliable);
+            if (result == Steamworks.Result.OK) return true;
+            if (result != Steamworks.Result.LimitExceeded && reliable) Link.Fail($"Steam send failed: {result}");
+            return false;
         }
 
         public static implicit operator Connection(SteamConnection connection) => connection.Connection;

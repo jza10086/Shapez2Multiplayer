@@ -1,11 +1,11 @@
 ﻿{
-  "Version": "1.1.9",
-  "Description": "A Multiplayer Mod For Shapez 2",
-  "Author": "Bknibb",
+  "Version": "1.2.0",
+  "Description": "Multiplayer for shapez 2 (community fork, protocol 2)",
+  "Author": "Bknibb, jza10086 (community fork)",
   "AffectsSaveGames": false,
   "DisablesAchievements": false,
-  "SaveGameCompabilityRange": "*",
-  "GameVersionSupportRange": ">=1.2.0",
+  "SavedModVersionCompabilityRangeWithSelf": "*",
+  "GameVersionSupportRange": ">=1.3.0-rc1 <1.4.0",
   "Assemblies": [
     "Shapez2Multiplayer.dll"
   ],
@@ -26,5 +26,5 @@
       "Version": ">=1.0.0"
     }
   ],
-  "Conflicts": []
+  "Conflicts": [{ "ModId": "steam:3723300107", "ModTitle": "Shapez2Multiplayer", "Version": "*" }]
 }

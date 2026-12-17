@@ -22,6 +22,7 @@ namespace Shapez2Multiplayer
         public string? Name { get; private set; }
         public int Ping { get; private set; }
 
+        public Networking.PeerLink Link => throw new System.InvalidOperationException("This is a roster entry");
         public void Close()
         {
             

@@ -113,7 +113,7 @@ namespace Shapez2Multiplayer
         }
         public static void WriteToStream(Stream outputStream, IReadOnlyDictionary<string, byte[]> serializedFileContents)
         {
-            FileAccessor?.WriteToStream(outputStream, serializedFileContents);
+            (FileAccessor ?? throw new InvalidOperationException("No active save session")).WriteToStream(outputStream, serializedFileContents);
         }
         public static Sequence? MainMenuOrchestratorFadeOut(bool useQuitVarient = false)
         {
@@ -251,42 +251,6 @@ namespace Shapez2Multiplayer
             return !MultiplayerCore.InLobby || MultiplayerCore.Hosting;
         }
         public static List<IConnection> YetToRecieveSavegame = new List<IConnection>();
-        //private static readonly MethodInfo SerializeSavegame = AccessTools.Method(typeof(SavegameSerializer), nameof(SavegameSerializer.SerializeSavegame));
-        //private static readonly MethodInfo SerializedSavegameInfo = AccessTools.Method(typeof(Shapez2Multiplayer), nameof(SerializedSavegame));
-        //[HarmonyPatch(typeof(SavegameSerializer), nameof(SavegameSerializer.SerializeSavegame))]
-        //[HarmonyTranspiler]
-        //public static IEnumerable<CodeInstruction> SerializeSavegameTranspiler(IEnumerable<CodeInstruction> instructions)
-        //{
-        //    var codes = new List<CodeInstruction>(instructions);
-        //    for (int i = 0; i < codes.Count; i++)
-        //    {
-        //        if (codes[i].opcode == OpCodes.Stloc_S && codes[i-1].Calls(SerializeSavegame)) {
-        //            yield return codes[i];
-        //            yield return new CodeInstruction(OpCodes.Ldarg_0);
-        //            yield return new CodeInstruction(OpCodes.Ldfld, SavegameOptionsManagerInfo);
-        //            yield return new CodeInstruction(OpCodes.Ldloc_S, codes[i].operand);
-        //            yield return new CodeInstruction(OpCodes.Call, SerializedSavegameInfo);
-        //            continue;
-        //        }
-        //        yield return codes[i];
-        //    }
-        //}
-        //public static void SerializedSavegame(SavegameOptionsManager savegameOptionsManager, IReadOnlyDictionary<string, byte[]> data)
-        //{
-        //    if (YetToRecieveSavegame.Count > 0 && MultiplayerCore.Hosting)
-        //    {
-        //        MultiplayerCore.socketManager.SendTo(new SavegamePacket(data, savegameOptionsManager.Uid), YetToRecieveSavegame);
-        //    }
-        //    YetToRecieveSavegame.Clear();
-        //}
-        // potential transpiler version, but would need (net standard 2.1 version of harmonyx and atleast version 25.3.4 of monomod.runtinedetour)
-        private static string cachedUid;
-        [HarmonyPatch(typeof(SavegameManager), nameof(SavegameManager.BuildSavegameNameFromUid))]
-        [HarmonyPostfix]
-        public static void BuildSavegameNameFromUidPostfix(string uid)
-        {
-            cachedUid = uid;
-        }
         [HarmonyPatch(typeof(SavegameSerializer), nameof(SavegameSerializer.SerializeSavegame))]
         [HarmonyPostfix]
         public static void SerializeSavegamePostfix(IReadOnlyDictionary<string, byte[]> __result)
@@ -294,67 +258,30 @@ namespace Shapez2Multiplayer
             if (YetToRecieveSavegame.Count > 0 && MultiplayerCore.Hosting)
             {
                 logger.Info?.Log("Sending save to waiting players");
-                MultiplayerCore.socketManager.SendTo(new SavegamePacket(__result, cachedUid), YetToRecieveSavegame);
+                MultiplayerCore.socketManager.SendTo(new SavegamePacket(__result, SavegameOptionsManager!.Uid), YetToRecieveSavegame);
                 YetToRecieveSavegame.Clear();
             }
         }
-        //public static bool InExecutePlacementAction = false;
-        //public static IPlacementData? CurrentPlacement;
-        //[HarmonyPatch(typeof(EntityPlacementRunner), "ExecutePlacementAction")]
-        //[HarmonyPrefix]
-        //public static void ExecutePlacementActionPrefix()
-        //{
-        //    InExecutePlacementAction = true;
-        //}
-        //[HarmonyPatch(typeof(EntityPlacementRunner), "ExecutePlacementAction")]
-        //[HarmonyPostfix]
-        //public static void ExecutePlacementActionPostfix()
-        //{
-        //    InExecutePlacementAction = false;
-        //}
-        //[HarmonyPatch(typeof(EntityPlacementRunner), "CreatePlacementAction")]
-        //[HarmonyPostfix]
-        //public static void CreatePlacementActionPostfix(IPlacementData placementData, IMapModel map, Player player, bool anyValidPlacement)
-        //{
-        //    if (anyValidPlacement && InExecutePlacementAction)
-        //    {
-        //        CurrentPlacement = placementData;
-        //    } else
-        //    {
-        //        CurrentPlacement = null;
-        //    }
-        //}
-        public static bool ActionDetection = true;
-#if DEBUG
-        public static IPlayerAction DebugLastAction;
-#endif
-        [HarmonyPatch(typeof(PlayerActionManager), nameof(PlayerActionManager.TryScheduleAction))]
-        public static bool TryScheduleActionPrefix(IPlayerAction action, ref bool __result)
+        [HarmonyPatch(typeof(PlayerActionManager), nameof(PlayerActionManager.ExecuteScheduledActions))]
+        [HarmonyPrefix]
+        public static void BeforeScheduledActions(PlayerActionManager __instance)
         {
-            if (!MultiplayerCore.Client) return true;
-            if (!(action is LevelUpLinearUpgradePlayerAction || action is ResearchUpgradePlayerAction)) return true;
-            MultiplayerCore.connectionManager.Send(new PlayerActionPacket(action));
+            if (!MultiplayerCore.InLobby || __instance != PlayerActions) return;
+            MultiplayerCore.socketManager?.ApplyPending();
+            MultiplayerCore.connectionManager?.ApplyPending();
+        }
+
+        [HarmonyPatch(typeof(ResearchPlayerLevelGoalManager), nameof(ResearchPlayerLevelGoalManager.TryLevelUp))]
+        [HarmonyPrefix]
+        public static bool RequestGoal(ResearchPlayerLevelGoalManager __instance, Game.Core.Research.PlayerLevelGoalId goalId, ref bool __result)
+        {
+            var client = MultiplayerCore.connectionManager;
+            if (client == null || !client.FinishedConnecting || __instance != Research.PlayerLevelGoals) return true;
             __result = false;
+            client.Send(new LevelUpPlayerLevelGoalPacket(goalId, __instance.GetLevel(goalId)));
             return false;
         }
-        [HarmonyPatch(typeof(PlayerActionManager), nameof(PlayerActionManager.TryScheduleAction))]
-        [HarmonyPostfix]
-        public static void TryScheduleActionPostfix(IPlayerAction action, bool __result)
-        {
-            //if (__result && CurrentPlacement != null && InExecutePlacementAction)
-            //{
-            //    var packet = new PlacementPacket(CurrentPlacement);
-            //    MultiplayerCore.SendToAll(packet);
-            //}
-            //CurrentPlacement = null;
-            if (!__result) return;
-            if (!ActionDetection) return;
-#if DEBUG
-            DebugLastAction = action;
-#endif
-            if ((action is LevelUpLinearUpgradePlayerAction || action is ResearchUpgradePlayerAction) && MultiplayerCore.Hosting) MultiplayerCore.socketManager.SendToAll(new SyncResearchManagerPacket(Research));
-            MultiplayerCore.SendToAll(new PlayerActionPacket(action));
-        }
+
         [HarmonyPatch(typeof(GameOrchestrator), "UnloadCurrentState")]
         [HarmonyPrefix]
         public static void GameOrchestratorUnloadCurrentStatePrefix()
@@ -384,187 +311,6 @@ namespace Shapez2Multiplayer
             __instance.StartReturnToMenu();
             return false;
         }
-        public static readonly List<IPlayerAction> WaitingActions = new List<IPlayerAction>();
-        [HarmonyPatch(typeof(PlayerActionManager), nameof(PlayerActionManager.ExecuteActionImmediate))]
-        [HarmonyPrefix]
-        public static bool PlayerActionManagerExecuteActionImmediatePrefix(PlayerActionManager __instance, IPlayerAction action)
-        {
-            if (!WaitingActions.Contains(action)) return true;
-            __instance.ExecuteActionImmediately_INTERNAL(action, out var _);
-            WaitingActions.Remove(action);
-            return false;
-        }
-        public static IPlayerAction? LastActionOnUndoStack;
-        [HarmonyPatch(typeof(PlayerActionManager), "Undo")]
-        [HarmonyPrefix]
-        public static void PlayerActionManagerUndoPrefix(PlayerActionManager __instance, List<IPlayerAction> ___UndoStack)
-        {
-            if (!__instance.HasActionsOnUndoStack)
-            {
-                LastActionOnUndoStack = null;
-                return;
-            }
-            LastActionOnUndoStack = ___UndoStack[^1];
-            if (___UndoStack[^1] is ActionModifyIsland actionModifyIsland)
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyIsland(actionModifyIsland.Map, actionModifyIsland.Executor, new ActionModifyIsland.Payload(actionModifyIsland.Data.Delete, actionModifyIsland.Data.IgnorePlacementBlueprintCost, actionModifyIsland.Data.RefundDeletionBlueprintCost))));
-            }
-            else if (___UndoStack[^1] is ActionModifyBuildings actionModifyBuildings)
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyBuildings(actionModifyBuildings.Map, actionModifyBuildings.Executor, new ModifyBuildingsPayload(Array.Empty<PlaceBuildingPayload>(), actionModifyBuildings.Data.Delete, actionModifyBuildings.Data.BlueprintCurrencyModification), actionModifyBuildings.UseBunchEditMode)));
-            }
-            else if (___UndoStack[^1] is CombinedUndoablePlayerAction combinedUndoablePlayerAction)
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(new CombinedUndoablePlayerAction(combinedUndoablePlayerAction.Actions.Select(action =>
-                {
-                    if (action is ActionModifyIsland actionModifyIsland1)
-                    {
-                        return new ActionModifyIsland(actionModifyIsland1.Map, actionModifyIsland1.Executor, new ActionModifyIsland.Payload(actionModifyIsland1.Data.Delete, actionModifyIsland1.Data.IgnorePlacementBlueprintCost, actionModifyIsland1.Data.RefundDeletionBlueprintCost));
-                    }
-                    else if (action is ActionModifyBuildings actionModifyBuildings1)
-                    {
-                        return new ActionModifyBuildings(actionModifyBuildings1.Map, actionModifyBuildings1.Executor, new ModifyBuildingsPayload(Array.Empty<PlaceBuildingPayload>(), actionModifyBuildings1.Data.Delete, actionModifyBuildings1.Data.BlueprintCurrencyModification), actionModifyBuildings1.UseBunchEditMode);
-                    }
-                    else
-                    {
-                        return action;
-                    }
-                }))));
-            }
-            else
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(___UndoStack[^1]));
-            }
-        }
-        [HarmonyPatch(typeof(PlayerActionManager), "Undo")]
-        [HarmonyPostfix]
-        public static void PlayerActionManagerUndoPostfix(/*List<IPlayerAction> ___UndoStack*/)
-        {
-            //if (LastActionOnUndoStack != null && (___UndoStack.Count == 0 || ___UndoStack[^1] != LastActionOnUndoStack))
-            //{
-            //    MultiplayerCore.SendToAll(new PlayerActionPacket(LastActionOnUndoStack));
-            //}
-            if (LastActionOnUndoStack != null)
-            {
-                if (LastActionOnUndoStack is ActionModifyIsland actionModifyIsland)
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyIsland(actionModifyIsland.Map, actionModifyIsland.Executor, new ActionModifyIsland.Payload(actionModifyIsland.Data.Place, actionModifyIsland.Data.IgnorePlacementBlueprintCost, actionModifyIsland.Data.RefundDeletionBlueprintCost))));
-                }
-                else if (LastActionOnUndoStack is ActionModifyBuildings actionModifyBuildings)
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyBuildings(actionModifyBuildings.Map, actionModifyBuildings.Executor, new ModifyBuildingsPayload(actionModifyBuildings.Data.Place), actionModifyBuildings.UseBunchEditMode)));
-                }
-                else if (LastActionOnUndoStack is CombinedUndoablePlayerAction combinedUndoablePlayerAction)
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(new CombinedUndoablePlayerAction(combinedUndoablePlayerAction.Actions.Select(action =>
-                    {
-                        if (action is ActionModifyIsland actionModifyIsland1)
-                        {
-                            return new ActionModifyIsland(actionModifyIsland1.Map, actionModifyIsland1.Executor, new ActionModifyIsland.Payload(actionModifyIsland1.Data.Place, actionModifyIsland1.Data.IgnorePlacementBlueprintCost, actionModifyIsland1.Data.RefundDeletionBlueprintCost));
-                        }
-                        else if (action is ActionModifyBuildings actionModifyBuildings1)
-                        {
-                            return new ActionModifyBuildings(actionModifyBuildings1.Map, actionModifyBuildings1.Executor, new ModifyBuildingsPayload(actionModifyBuildings1.Data.Place), actionModifyBuildings1.UseBunchEditMode);
-                        }
-                        else
-                        {
-                            return action;
-                        }
-                    }))));
-                }
-                else
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(LastActionOnUndoStack));
-                }
-            }
-            LastActionOnUndoStack = null;
-
-        }
-        public static IPlayerAction? LastActionOnRedoStack;
-        [HarmonyPatch(typeof(PlayerActionManager), "Redo")]
-        [HarmonyPrefix]
-        public static void PlayerActionManagerRedoPrefix(PlayerActionManager __instance, List<IPlayerAction> ___RedoStack)
-        {
-            if (!__instance.HasActionsOnRedoStack)
-            {
-                LastActionOnRedoStack = null;
-                return;
-            }
-            LastActionOnRedoStack = ___RedoStack[0];
-            if (___RedoStack[0] is ActionModifyIsland actionModifyIsland)
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyIsland(actionModifyIsland.Map, actionModifyIsland.Executor, new ActionModifyIsland.Payload(actionModifyIsland.Data.Delete, actionModifyIsland.Data.IgnorePlacementBlueprintCost, actionModifyIsland.Data.RefundDeletionBlueprintCost))));
-            }
-            else if (___RedoStack[0] is ActionModifyBuildings actionModifyBuildings)
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyBuildings(actionModifyBuildings.Map, actionModifyBuildings.Executor, new ModifyBuildingsPayload(Array.Empty<PlaceBuildingPayload>(), actionModifyBuildings.Data.Delete, actionModifyBuildings.Data.BlueprintCurrencyModification), actionModifyBuildings.UseBunchEditMode)));
-            }
-            else if (___RedoStack[0] is CombinedUndoablePlayerAction combinedUndoablePlayerAction)
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(new CombinedUndoablePlayerAction(combinedUndoablePlayerAction.Actions.Select(action =>
-                {
-                    if (action is ActionModifyIsland actionModifyIsland1)
-                    {
-                        return new ActionModifyIsland(actionModifyIsland1.Map, actionModifyIsland1.Executor, new ActionModifyIsland.Payload(actionModifyIsland1.Data.Delete, actionModifyIsland1.Data.IgnorePlacementBlueprintCost, actionModifyIsland1.Data.RefundDeletionBlueprintCost));
-                    }
-                    else if (action is ActionModifyBuildings actionModifyBuildings1)
-                    {
-                        return new ActionModifyBuildings(actionModifyBuildings1.Map, actionModifyBuildings1.Executor, new ModifyBuildingsPayload(Array.Empty<PlaceBuildingPayload>(), actionModifyBuildings1.Data.Delete, actionModifyBuildings1.Data.BlueprintCurrencyModification), actionModifyBuildings1.UseBunchEditMode);
-                    }
-                    else
-                    {
-                        return action;
-                    }
-                }))));
-            }
-            else
-            {
-                MultiplayerCore.SendToAll(new PlayerActionPacket(___RedoStack[0]));
-            }
-        }
-        [HarmonyPatch(typeof(PlayerActionManager), "Redo")]
-        [HarmonyPostfix]
-        public static void PlayerActionManagerRedoPostfix(List<IPlayerAction> ___RedoStack)
-        {
-            //if (LastActionOnRedoStack != null && (___RedoStack.Count == 0 || ___RedoStack[0] != LastActionOnRedoStack))
-            //{
-            //    MultiplayerCore.SendToAll(new PlayerActionPacket(LastActionOnRedoStack));
-            //}
-            if (LastActionOnRedoStack != null)
-            {
-                if (LastActionOnRedoStack is ActionModifyIsland actionModifyIsland)
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyIsland(actionModifyIsland.Map, actionModifyIsland.Executor, new ActionModifyIsland.Payload(actionModifyIsland.Data.Place, actionModifyIsland.Data.IgnorePlacementBlueprintCost, actionModifyIsland.Data.RefundDeletionBlueprintCost))));
-                }
-                else if (LastActionOnRedoStack is ActionModifyBuildings actionModifyBuildings)
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(new ActionModifyBuildings(actionModifyBuildings.Map, actionModifyBuildings.Executor, new ModifyBuildingsPayload(actionModifyBuildings.Data.Place), actionModifyBuildings.UseBunchEditMode)));
-                }
-                else if (LastActionOnRedoStack is CombinedUndoablePlayerAction combinedUndoablePlayerAction)
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(new CombinedUndoablePlayerAction(combinedUndoablePlayerAction.Actions.Select(action =>
-                    {
-                        if (action is ActionModifyIsland actionModifyIsland1)
-                        {
-                            return new ActionModifyIsland(actionModifyIsland1.Map, actionModifyIsland1.Executor, new ActionModifyIsland.Payload(actionModifyIsland1.Data.Place, actionModifyIsland1.Data.IgnorePlacementBlueprintCost, actionModifyIsland1.Data.RefundDeletionBlueprintCost));
-                        }
-                        else if (action is ActionModifyBuildings actionModifyBuildings1)
-                        {
-                            return new ActionModifyBuildings(actionModifyBuildings1.Map, actionModifyBuildings1.Executor, new ModifyBuildingsPayload(actionModifyBuildings1.Data.Place), actionModifyBuildings1.UseBunchEditMode);
-                        }
-                        else
-                        {
-                            return action;
-                        }
-                    }))));
-                }
-                else
-                {
-                    MultiplayerCore.SendToAll(new PlayerActionPacket(LastActionOnRedoStack));
-                }
-            }
-            LastActionOnRedoStack = null;
-        }
         public static bool BypassSimulationSpeedCheck = false;
         [HarmonyPatch(typeof(SimulationSpeedManager), "Speed", MethodType.Setter)]
         [HarmonyPrefix]
@@ -585,7 +331,8 @@ namespace Shapez2Multiplayer
         {
             if (MultiplayerCore.connectionManager != null)
             {
-                MultiplayerCore.connectionManager.HostDrawer?.Draw(Shapez2Multiplayer.LegacyHudDrawOptions, Shapez2Multiplayer.MapModel);
+                if (MultiplayerCore.connectionManager.HostDrawer?.HasData == true)
+                    MultiplayerCore.connectionManager.HostDrawer.Draw(Shapez2Multiplayer.LegacyHudDrawOptions, Shapez2Multiplayer.MapModel);
                 foreach (var drawer in MultiplayerCore.connectionManager.PlayersDrawers.Values)
                 {
                     if (drawer.HasData) drawer.Draw(Shapez2Multiplayer.LegacyHudDrawOptions, Shapez2Multiplayer.MapModel);
@@ -714,7 +461,7 @@ namespace Shapez2Multiplayer
                 var building = Shapez2Multiplayer.MapModel.Buildings.Cast<BuildingModel?>().FirstOrDefault(b => b.HasValue && b.Value.Configuration is ConstantSignalConfiguration constantSignalConfiguration && constantSignalConfiguration == ___config);
                 if (building.HasValue)
                 {
-                    MultiplayerCore.SendToAll(new UpdateBuildingConfigurationPacket(building.Value.Tile_G, building.Value.Configuration));
+                    MultiplayerCore.SendToAll(new UpdateBuildingConfigurationPacket(building.Value));
                 }
             }
         }

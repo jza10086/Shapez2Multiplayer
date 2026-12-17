@@ -1,5 +1,7 @@
 ﻿using Core.Localization;
-using K4os.Compression.LZ4;
+using System.IO;
+using System.Collections.Concurrent;
+using Shapez2Multiplayer.Networking;
 using Shapez2Multiplayer.Packets;
 using System;
 using System.Collections.Generic;
@@ -27,14 +29,30 @@ namespace Shapez2Multiplayer
         public OtherPlayerHUDIslandMassSelection HostIslandMassSelection;
         public Dictionary<uint, OtherPlayerHUDBuildingMassSelection> PlayersBuildingMassSelections = new Dictionary<uint, OtherPlayerHUDBuildingMassSelection>();
         public Dictionary<uint, OtherPlayerHUDIslandMassSelection> PlayersIslandMassSelections = new Dictionary<uint, OtherPlayerHUDIslandMassSelection>();
+        public readonly SimulationClock Clock = new SimulationClock();
         public bool FinishedConnecting = false;
-        public bool InSeperateThread = false;
+        public bool RefreshRequested;
+        private volatile bool InSeperateThread;
+        private readonly object serviceLock = new object();
+        private readonly ConcurrentQueue<byte[]> frames = new ConcurrentQueue<byte[]>();
+        private readonly Queue<byte[]> commands = new Queue<byte[]>();
+        private int pendingBytes;
+        private volatile bool lost;
+        private DisconnectReason lostReason;
         public ShapezConnectionManager(IConnectionManager connectionManager)
         {
             ConnectionManager = connectionManager;
             ConnectionManager.ConnectedEvent += OnConnected;
             ConnectionManager.DisconnectedEvent += OnDisconnected;
-            ConnectionManager.MessageEvent += OnMessage;
+            ConnectionManager.MessageEvent += frame =>
+            {
+                if (frames.Count >= 4096)
+                {
+                    ConnectionManager.Connection.Link.Fail("Receive queue capacity exceeded");
+                    return;
+                }
+                frames.Enqueue(frame);
+            };
         }
         public void OnConnected()
         {
@@ -43,8 +61,8 @@ namespace Shapez2Multiplayer
 
         public void OnDisconnected(DisconnectReason reason)
         {
-            Shapez2Multiplayer.logger.Info?.Log("Disconnected from host");
-            Disconnected(RecievedDisconnectReason ?? reason);
+            lostReason = reason;
+            lost = true;
         }
 
         public void OnOtherPlayerConnected(InfoConnection connection)
@@ -65,6 +83,7 @@ namespace Shapez2Multiplayer
         {
             OtherPlayerDisconnected?.Invoke(connection);
             HUDMultiplayerPausePanel.instance?.RemovePlayer(connection);
+            if (!FinishedConnecting) return;
             PlayersDrawers.Remove(connection.UniversalId);
             PlayersBuildingMassSelections.Remove(connection.UniversalId);
             PlayersIslandMassSelections.Remove(connection.UniversalId);
@@ -72,38 +91,86 @@ namespace Shapez2Multiplayer
             Shapez2Multiplayer.HUD.Events.ShowNotification.Invoke(new HUDNotificationData(HUDNotificationType.Info, "multiplayer.player-lost-connection".T().Bind("player-name", new RawText(connection.Name))));
         }
 
-        public void OnMessage(byte[] data)
+        private void PollFrames(PeerLink link)
         {
-            var compressedLength = data.Length;
-            data = LZ4Pickler.Unpickle(data);
-#if DEBUG
-            Shapez2Multiplayer.logger.Info?.Log($"Recieved Data Of Length: {data.Length}, Compressed {compressedLength}");
-#endif
-            var packet = PacketExtensions.Decode(data, out uint? from);
+            while (frames.TryDequeue(out var frame))
+            {
+                var data = link.Receive(frame, out bool transient);
+                if (data == null) continue;
+                Packet type = PacketExtensions.PacketFromData(data);
+                if (transient != (type == Packet.Cursor)) throw new InvalidDataException("Invalid message lane");
+                if (type.IsPreview())
+                {
+                    if (FinishedConnecting)
+                    {
+                        try { Dispatch(data); }
+                        catch (Exception ex) { Shapez2Multiplayer.logger.Warning.Log($"Skipped {type}: {ex.Message}"); }
+                    }
+                    continue;
+                }
+                if (type == Packet.Savegame)
+                {
+                    if (loading || FinishedConnecting) throw new InvalidDataException("Unexpected save");
+                    loading = true;
+                    Dispatch(data);
+                }
+                else if (type == Packet.UniversalID || type == Packet.UpdateConnectionInfo ||
+                         type == Packet.Pause || type == Packet.DisconnectReason)
+                {
+                    if (type == Packet.Pause && !FinishedConnecting) throw new InvalidDataException("Unexpected pause");
+                    Dispatch(data);
+                }
+                else
+                {
+                    if (!FinishedConnecting || commands.Count >= 4096 || data.Length > PeerLink.MaxMessage - pendingBytes)
+                        throw new InvalidDataException("Unexpected or oversized command queue");
+                    commands.Enqueue(data);
+                    pendingBytes += data.Length;
+                }
+            }
+        }
 
-            InfoConnection? fromInfo = null;
-            if (from.HasValue) if (ConnectionsDict.TryGetValue(from.Value, out InfoConnection c)) fromInfo = c;
-            packet.Handle(null, fromInfo);
-        }
-        public bool SendToAll(IPacket packet)
+        private bool loading;
+        public void ApplyPending()
         {
-            var encoded = PacketExtensions.Encode(new SendToAllPacket(packet));
-            if (encoded == null) return true;
-            var type = PacketExtensions.GetFromType(packet.GetType());
-            var ret = ConnectionManager.Connection.Send(encoded, type);
-            if (!ret) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} because send failed");
-            return ret;
+            if (RefreshRequested || !FinishedConnecting || ConnectionManager.Connection.Link.Failure != null) return;
+            try
+            {
+                for (int i = 0; i < 128 && commands.Count > 0; i++)
+                {
+                    if (Clock.Pending > 0 && (PacketExtensions.PacketFromData(commands.Peek()) != Packet.SimulationStep ||
+                        Clock.Pending >= Game.Core.Simulation.SimulationConstants.MaxSimulatorIncrement.Value)) break;
+                    byte[] data = commands.Dequeue();
+                    pendingBytes -= data.Length;
+                    Dispatch(data);
+                }
+            }
+            catch (Exception ex) when (ex is StaleEditException || ex is MapDivergenceException)
+            {
+                Shapez2Multiplayer.logger.Warning?.Log($"Refreshing the host snapshot: {ex.Message}");
+                RefreshRequested = true;
+            }
+            catch (Exception ex) { ConnectionManager.Connection.Link.Fail(ex.ToString()); }
         }
+
+        private void Dispatch(byte[] data)
+        {
+            var packet = PacketExtensions.Decode(data, out uint? from);
+            InfoConnection? origin = null;
+            if (from.HasValue && !ConnectionsDict.TryGetValue(from.Value, out origin) &&
+                PacketExtensions.PacketFromData(data).IsPreview()) return;
+            packet.Handle(null, origin);
+        }
+
+        public bool SendToAll(IPacket packet) => Send(packet);
         public bool Send(IPacket packet)
         {
-            var encoded = PacketExtensions.Encode(packet);
-            if (encoded == null) return true;
             var type = PacketExtensions.GetFromType(packet.GetType());
-            if (packet is SendToAllPacket sendToAllPacket) type = PacketExtensions.GetFromType(sendToAllPacket.Packet.GetType());
-            var ret = ConnectionManager.Connection.Send(encoded, type);
-            if (!ret) Shapez2Multiplayer.logger.Warning.Log($"Dropped packet {packet.GetType().Name} because send failed");
-            return ret;
+            if (RefreshRequested || (!FinishedConnecting && type != Packet.FinishedConnecting)) return false;
+            var encoded = PacketExtensions.Encode(packet);
+            return encoded == null || ConnectionManager.Connection.Send(encoded, type);
         }
+
         public void ForceUpdateCursor()
         {
             if (Shapez2Multiplayer.GameSessionOrchestrator == null) return;
@@ -130,6 +197,7 @@ namespace Shapez2Multiplayer
         float SyncCursorTimer = 0.0f;
         const float SYNC_MASS_SELECTIONS_TIME = 1.0f;
         const float SYNC_CURSOR_TIME = 0.1f;
+        float cursorHeartbeat;
         CursorHoverState? LastCursorState;
         float3? LastCursorWorldPosition;
         short? LastViewportIslandLayer;
@@ -138,6 +206,44 @@ namespace Shapez2Multiplayer
         bool? LastViewportShowAllIslandLayers;
         public void Update()
         {
+            if (RefreshRequested && !lost)
+            {
+                MultiplayerCore.Disconnect(DisconnectReason.Resync);
+                return;
+            }
+            if (!InSeperateThread && !lost)
+            {
+                lock (serviceLock) ConnectionManager.Update();
+            }
+            var link = ConnectionManager.Connection?.Link;
+            if (link != null)
+            {
+                try
+                {
+                    PollFrames(link);
+                    lock (serviceLock) link.Pump(PeerLink.Now);
+                    if (link.TotalBytes != 0 && MultiplayerCore.ConnectingDialog != null)
+                    {
+                        var progress = new RawText($" {link.ReceivedBytes / 1024}/{link.TotalBytes / 1024} KiB");
+                        MultiplayerCore.ConnectingDialog.Init("multiplayer.connecting-dialog.title".T(),
+                            new CombinedText("multiplayer.connecting-dialog.recieving-data".T(), progress),
+                            "multiplayer.connecting-dialog.cancel".T());
+                    }
+                }
+                catch (Exception ex) { link.Fail(ex.ToString()); }
+                if (link.Failure != null)
+                {
+                    Shapez2Multiplayer.logger.Error.Log($"Session stopped, rejoin for a fresh host save: {link.Failure}");
+                    Disconnected(DisconnectReason.Lostconnection);
+                    return;
+                }
+            }
+            if (lost)
+            {
+                Disconnected(RecievedDisconnectReason ?? lostReason);
+                return;
+            }
+            if (!FinishedConnecting) return;
             MassSelectionsTimer += Time.deltaTime;
             if (MassSelectionsTimer >= SYNC_MASS_SELECTIONS_TIME && Shapez2Multiplayer.GameSessionOrchestrator != null)
             {
@@ -145,13 +251,15 @@ namespace Shapez2Multiplayer
                 SendToAll(new UpdateBuildingMassSelectionPacket(Shapez2Multiplayer.HUDBuildingMassSelection, Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer.InteractionState.BuildingSelection.ToList()));
                 SendToAll(new UpdateIslandMassSelectionPacket(Shapez2Multiplayer.HUDIslandMassSelection, Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer.InteractionState.IslandSelection.ToList()));
             }
-            SyncCursorTimer += Time.deltaTime;
+            cursorHeartbeat += Time.unscaledDeltaTime;
+            SyncCursorTimer += Time.unscaledDeltaTime;
             if (SyncCursorTimer >= SYNC_CURSOR_TIME && Shapez2Multiplayer.GameSessionOrchestrator != null)
             {
                 SyncCursorTimer = 0.0f;
                 var cursorState = Shapez2Multiplayer.GameCursorManager._State;
-                if (ScreenUtils.TryGetWorldCoordinate(Shapez2Multiplayer.GameSessionOrchestrator.Viewport, Shapez2Multiplayer.GameSessionOrchestrator.Viewport.CursorScreenPosition, out var cursorWorldPosition) && (cursorState != LastCursorState || !((float3)cursorWorldPosition).Equals(LastCursorWorldPosition)))
+                if (ScreenUtils.TryGetWorldCoordinate(Shapez2Multiplayer.GameSessionOrchestrator.Viewport, Shapez2Multiplayer.GameSessionOrchestrator.Viewport.CursorScreenPosition, out var cursorWorldPosition) && (cursorHeartbeat >= 1f || cursorState != LastCursorState || !((float3)cursorWorldPosition).Equals(LastCursorWorldPosition)))
                 {
+                    cursorHeartbeat = 0;
                     LastCursorState = cursorState;
                     LastCursorWorldPosition = (float3)cursorWorldPosition;
                     SendToAll(new CursorPacket((float3)cursorWorldPosition, cursorState));
@@ -169,24 +277,34 @@ namespace Shapez2Multiplayer
                     SendToAll(new ViewportPropertyChangedPacket(viewportIslandLayer, viewportBuildingLayer, viewportShowAllBuildingLayers, viewportShowAllIslandLayers));
                 }
             }
-            if (!InSeperateThread) ConnectionManager.Update();
         }
-        public async Task SeperateThread()
-        {
-            InSeperateThread = true;
-            while (InSeperateThread)
-            {
-                ConnectionManager.Update();
-                await Task.Delay(1000);
-            }
-        }
+
         public void StartSeperateThread()
         {
-            Task.Run(SeperateThread);
+            // Only keep ENet alive during blocking scene load. Unity work stays on the main thread.
+            if (!(ConnectionManager is ENetConnectionManager)) return;
+            InSeperateThread = true;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    while (InSeperateThread && !lost)
+                    {
+                        lock (serviceLock)
+                        {
+                            if (!InSeperateThread) return;
+                            ConnectionManager.Update();
+                        }
+                        await Task.Delay(50);
+                    }
+                }
+                catch (Exception ex) { ConnectionManager.Connection.Link.Fail(ex.ToString()); }
+            });
         }
+
         public void StopSeperateThread()
         {
-            InSeperateThread = false;
+            lock (serviceLock) InSeperateThread = false;
         }
     }
 }

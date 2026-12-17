@@ -34,11 +34,11 @@ namespace Shapez2Multiplayer.Packets
 
         public void Handle(IConnection? connection, InfoConnection? routedFrom = null)
         {
-            IPlayerWaypoint? waypoint = Shapez2Multiplayer.PlayerWaypoints.Cast<IPlayerWaypoint?>().FirstOrDefault(w => w.UID == UID);
+            IPlayerWaypoint? waypoint = Shapez2Multiplayer.PlayerWaypoints!.Waypoints.Cast<IPlayerWaypoint?>().FirstOrDefault(w => w.UID == UID);
             if (waypoint == null) return;
             Shapez2Multiplayer.IgnoreWaypointEvents = true;
-            Shapez2Multiplayer.PlayerWaypoints.DeleteWaypoint(waypoint);
-            Shapez2Multiplayer.IgnoreWaypointEvents = false;
+            try { Shapez2Multiplayer.PlayerWaypoints.DeleteWaypoint(waypoint); }
+            finally { Shapez2Multiplayer.IgnoreWaypointEvents = false; }
         }
     }
 }

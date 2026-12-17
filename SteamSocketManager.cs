@@ -22,21 +22,20 @@ namespace Shapez2Multiplayer
             new Friend(info.Identity.SteamId).RequestInfoAsync().ContinueWith(_ => SteamConnection.NameCache[connection.Id] = new Friend(info.Identity.SteamId).Name);
             var steamConnection = new SteamConnection(connection);
             _SteamConnections.Add(connection.Id, steamConnection);
-            ConnectedEvent(steamConnection);
+            ConnectedEvent?.Invoke(steamConnection);
         }
 
         public override void OnDisconnected(Connection connection, ConnectionInfo info)
         {
             base.OnDisconnected(connection, info);
-            DisconnectedEvent(_SteamConnections[connection.Id]);
-            _SteamConnections.Remove(connection.Id);
+            if (_SteamConnections.Remove(connection.Id, out var peer)) DisconnectedEvent(peer);
         }
 
         public override void OnMessage(Connection connection, NetIdentity identity, IntPtr data, int size, long messageNum, long recvTime, int channel)
         {
-            var buffer = new byte[size];
-            Marshal.Copy(data, buffer, 0, size);
-            MessageEvent(_SteamConnections[connection.Id], buffer);
+            var buffer = new byte[size > Networking.PeerLink.MaxFrame ? 0 : size];
+            if (buffer.Length > 0) Marshal.Copy(data, buffer, 0, size);
+            if (_SteamConnections.TryGetValue(connection.Id, out var peer)) MessageEvent(peer, buffer);
         }
 
         public void Update()

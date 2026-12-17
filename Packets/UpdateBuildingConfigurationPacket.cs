@@ -1,45 +1,49 @@
 ﻿using Game.Core.Coordinates;
-using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Text;
 
 namespace Shapez2Multiplayer.Packets
 {
-    public class UpdateBuildingConfigurationPacket : IPacket
+    // Only the constant-signal editor currently sends an out-of-band config change.
+    public sealed class UpdateBuildingConfigurationPacket : IPacket
     {
-        public GlobalTileCoordinate TileCoordinate { get; set; }
-        public IBuildingConfiguration BuildingConfiguration { get; set; }
-        public byte[] RemainingData { get; set; }
+        private GlobalTileCoordinate tile;
+        private BuildingDefinitionId definition;
+        private ConstantSignalConfiguration configuration = null!;
+
         public UpdateBuildingConfigurationPacket() { }
-        public UpdateBuildingConfigurationPacket(GlobalTileCoordinate tileCoordinate, IBuildingConfiguration buildingConfiguration)
+        public UpdateBuildingConfigurationPacket(BuildingModel building)
         {
-            TileCoordinate = tileCoordinate;
-            BuildingConfiguration = buildingConfiguration;
+            tile = building.Tile_G;
+            definition = building.Definition.Id;
+            configuration = (ConstantSignalConfiguration)building.Configuration;
         }
+
         public void Decode(Stream stream)
         {
-            using var reader = new BinaryReader(stream);
-            TileCoordinate = Encoding.DecodeGlobalTileCoordinate(stream);
-            RemainingData = reader.ReadBytes((int)(stream.Length - stream.Position));
+            tile = Encoding.DecodeGlobalTileCoordinate(stream);
+            definition = Encoding.DecodeBuildingDefinitionId(stream);
+            configuration = new ConstantSignalConfiguration();
+            configuration.Sync(new BinarySerializationVisitor(false, false, Savegame.CurrentVersion,
+                stream, Shapez2Multiplayer.GameSessionOrchestrator!.DataSerializers, Shapez2Multiplayer.logger));
+            if (stream.Position != stream.Length) throw new InvalidDataException("Trailing signal data");
         }
 
         public bool Encode(Stream stream)
         {
-            var serializationVisitor = new BinarySerializationVisitor(true, false, Savegame.CurrentVersion, stream, Shapez2Multiplayer.GameSessionOrchestrator.DataSerializers, Shapez2Multiplayer.logger);
-            Encoding.Encode(TileCoordinate, stream);
-            BuildingConfiguration.Sync(serializationVisitor);
+            Encoding.Encode(tile, stream);
+            Encoding.Encode(definition, stream);
+            configuration.Sync(new BinarySerializationVisitor(true, false, Savegame.CurrentVersion,
+                stream, Shapez2Multiplayer.GameSessionOrchestrator!.DataSerializers, Shapez2Multiplayer.logger));
             return true;
         }
 
         public void Handle(IConnection? connection, InfoConnection? routedFrom = null)
         {
-            if (Shapez2Multiplayer.MapModel.TryGetBuilding(TileCoordinate, out var building))
-            {
-                using var memoryStream = new MemoryStream(RemainingData);
-                var serializationVisitor = new BinarySerializationVisitor(false, false, Savegame.CurrentVersion, memoryStream, Shapez2Multiplayer.GameSessionOrchestrator.DataSerializers, Shapez2Multiplayer.logger);
-                building.Configuration.Sync(serializationVisitor);
-            }
+            if (!Shapez2Multiplayer.MapModel!.TryGetBuilding(tile, out var building) ||
+                !building.Tile_G.Equals(tile) || !building.Definition.Id.Equals(definition) ||
+                !(building.Configuration is ConstantSignalConfiguration target))
+                throw new StaleEditException($"Signal target changed at {tile}");
+            target.Value = configuration.Value;
         }
     }
 }

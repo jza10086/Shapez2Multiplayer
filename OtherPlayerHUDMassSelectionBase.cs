@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -11,6 +12,13 @@ namespace Shapez2Multiplayer
     {
         public ISelection<TSelectable> Selection = new Selection<TSelectable>();
         public IConnection? connection;
+        internal void RemoveDeleted(Func<TSelectable, bool> deleted)
+        {
+            var removed = Selection.Where(deleted).ToArray();
+            if (removed.Length > 0) Selection.Remove(removed);
+            PendingSelection.RemoveWhere(item => deleted(item));
+            HoverAnimations.RemoveAll(animation => deleted(animation.Target));
+        }
         public void Update(TCoordinate? areaSelectionEnd_G, TCoordinate? areaSelectionStart_G, HUDMassSelectionMode currentMode, HashSet<TSelectable> pendingSelection, List<OtherPlayerHUDMassSelectionBase<TSelectable, TCoordinate>.HoverAnimation> hoverAnimations)
         {
             AreaSelectionEnd_G = areaSelectionEnd_G;
@@ -22,6 +30,7 @@ namespace Shapez2Multiplayer
         public void OnGameUpdate(InputDownstreamContext context, FrameDrawOptions drawOptions)
         {
             var cursor = connection != null ? HUDMultiplayerCursors.Instance.GetOrAddCursor(connection) : HUDMultiplayerCursors.Instance.GetOrAddHostCursor();
+            if (cursor.CurrentState == null) return;
             if (cursor.PlayerInteractionState.HasValue && cursor.PlayerInteractionState.Value != GetTargetScopeState())
             {
                 this.DrawAndUpdateHoverAnimations(drawOptions);

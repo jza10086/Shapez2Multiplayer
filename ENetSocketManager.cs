@@ -33,38 +33,31 @@ namespace Shapez2Multiplayer
         public void OnConnected(Peer peer)
         {
             var connection = new ENetConnection(peer);
-            ConnectedEvent(connection);
             _ENetConnections.Add(peer.ID, connection);
             _Connections.Add(peer);
+            ConnectedEvent?.Invoke(connection);
         }
 
         public void OnDisconnected(Peer peer)
         {
-            DisconnectedEvent(_ENetConnections[peer.ID]);
-            _ENetConnections.Remove(peer.ID);
+            if (!_ENetConnections.Remove(peer.ID, out var connection)) return;
+            DisconnectedEvent(connection);
             _Connections.Remove(peer);
         }
 
         public void OnMessage(Peer peer, Packet packet)
         {
-            var buffer = new byte[packet.Length];
-            packet.CopyTo(buffer);
+            var buffer = new byte[packet.Length > Networking.PeerLink.MaxFrame ? 0 : packet.Length];
+            if (buffer.Length > 0) packet.CopyTo(buffer);
             MessageEvent(_ENetConnections[peer.ID], buffer);
         }
 
         public void Update()
         {
-            bool polled = false;
-
-            while (!polled)
+            // Drain bursts without starving the render loop on a busy server.
+            for (int i = 0; i < 256; i++)
             {
-                if (host.CheckEvents(out Event netEvent) <= 0)
-                {
-                    if (host.Service(0, out netEvent) <= 0)
-                        break;
-
-                    polled = true;
-                }
+                if (host.CheckEvents(out Event netEvent) <= 0 && host.Service(0, out netEvent) <= 0) break;
 
                 switch (netEvent.Type)
                 {
@@ -84,8 +77,8 @@ namespace Shapez2Multiplayer
                         break;
 
                     case EventType.Receive:
-                        OnMessage(netEvent.Peer, netEvent.Packet);
-                        netEvent.Packet.Dispose();
+                        try { OnMessage(netEvent.Peer, netEvent.Packet); }
+                        finally { netEvent.Packet.Dispose(); }
                         break;
                 }
             }

@@ -76,8 +76,6 @@ namespace Shapez2Multiplayer
         //    { typeof(NotchDefinition), stream => DecodeNotchDefinition(stream) },
         //    { typeof(GridRotation), stream => DecodeGridRotation(stream) }
         //};
-        public static readonly Dictionary<GlobalTileCoordinate, BuildingId> DeletedBuildingIds = new Dictionary<GlobalTileCoordinate, BuildingId>();
-        public static readonly Dictionary<GlobalChunkCoordinate, IslandId> DeletedIslandIds = new Dictionary<GlobalChunkCoordinate, IslandId>();
         public static ISerializationVisitor serializationVisitor;
         public static void Encode(float2 float2, Stream stream)
         {
@@ -232,7 +230,7 @@ namespace Shapez2Multiplayer
             if (reader.ReadBoolean()) hudBuildingMassSelection.AreaSelectionStart_G = DecodeGlobalTileCoordinate(stream);
             hudBuildingMassSelection.CurrentMode = DecodeHUDMassSelectionMode(stream);
             var pendingSelection = hudBuildingMassSelection.PendingSelection;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 if (Shapez2Multiplayer.MapModel.TryGetBuilding(DecodeGlobalTileCoordinate(stream), out BuildingModel building))
@@ -306,7 +304,7 @@ namespace Shapez2Multiplayer
             if (reader.ReadBoolean()) hudIslandMassSelection.AreaSelectionStart_G = DecodeGlobalChunkCoordinate(stream);
             hudIslandMassSelection.CurrentMode = DecodeHUDMassSelectionMode(stream);
             var pendingSelection = hudIslandMassSelection.PendingSelection;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 if (Shapez2Multiplayer.MapModel.TryGetIsland(DecodeGlobalChunkCoordinate(stream), out IslandModel island))
@@ -460,8 +458,7 @@ namespace Shapez2Multiplayer
                 case PlacementInputType.VariablePairPlacementInputChunk:
                     return DecodeVariablePairPlacementInputChunk(stream);
                 default:
-                    Shapez2Multiplayer.logger.Error.Log("Tried to decode unknown player action");
-                    return null;
+                    throw new InvalidDataException("Invalid action tag");
             }
         }
         public static void Encode(AreaPlacementInput<GlobalTileTransform, GlobalTileCoordinate> areaPlacementInput, Stream stream)
@@ -721,7 +718,7 @@ namespace Shapez2Multiplayer
             pathPlacementInput.Cancelled = cancelled;
             pathPlacementInput.StartedDragging = startedDragging;
             pathPlacementInput.UseForce = useForce;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 pathPlacementInput.SegmentsStack.Push(DecodePathPlacementInputSegmentTile(stream));
@@ -755,7 +752,7 @@ namespace Shapez2Multiplayer
             pathPlacementInput.Cancelled = cancelled;
             pathPlacementInput.StartedDragging = startedDragging;
             pathPlacementInput.UseForce = useForce;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 pathPlacementInput.SegmentsStack.Push(DecodePathPlacementInputSegmentChunk(stream));
@@ -1003,7 +1000,7 @@ namespace Shapez2Multiplayer
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var serializedData = new ResearchUnlockProgressManager.SerializedData();
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 serializedData.UnlockedUpgradeIds.Add(reader.ReadString());
@@ -1024,10 +1021,10 @@ namespace Shapez2Multiplayer
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var serializedData = new ResearchShapeStorage.SerializedData();
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
-                serializedData.StoredShapes.Add(reader.ReadString(), reader.ReadInt32());
+                serializedData.StoredShapes.Add(reader.ReadString(), reader.ReadInt64());
             }
             return serializedData;
         }
@@ -1071,7 +1068,7 @@ namespace Shapez2Multiplayer
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var serializedData = new ResearchLinearUpgradeManager.SerializedData();
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 serializedData.UpgradeLevels.Add(reader.ReadString(), reader.ReadInt32());
@@ -1104,7 +1101,7 @@ namespace Shapez2Multiplayer
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var serializedData = new ResearchPlayerLevelGoalManager.SerializedData();
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 serializedData.GoalLevels.Add(reader.ReadString(), reader.ReadInt32());
@@ -1242,11 +1239,20 @@ namespace Shapez2Multiplayer
             }
             else
             {
-                Shapez2Multiplayer.logger.Error.Log($"Unknown player action type: {playerAction.GetType().Name}");
+                throw new InvalidDataException($"Unsupported action: {playerAction.GetType().Name}");
             }
         }
-        public static IPlayerAction? DecodePlayerAction(Stream stream)
+        public static int ReadCount(BinaryReader reader, int minimumBytes = 1)
         {
+            int value = reader.ReadInt32();
+            if (value < 0 || value > 1000000 || value > (reader.BaseStream.Length - reader.BaseStream.Position) / minimumBytes)
+                throw new InvalidDataException($"Invalid collection size {value}");
+            return value;
+        }
+
+        public static IPlayerAction DecodePlayerAction(Stream stream, int depth = 0)
+        {
+            if (depth > 16) throw new InvalidDataException("Action nesting limit exceeded");
             switch ((PlayerActionType)stream.ReadByte())
             {
                 case PlayerActionType.ActionModifyBuildings:
@@ -1254,7 +1260,7 @@ namespace Shapez2Multiplayer
                 case PlayerActionType.ActionModifyIsland:
                     return DecodeActionModifyIsland(stream);
                 case PlayerActionType.CombinedUndoable:
-                    return DecodeCombinedUndoablePlayerAction(stream);
+                    return DecodeCombinedUndoablePlayerAction(stream, depth);
                 case PlayerActionType.ResearchUpgrade:
                     return DecodeResearchUpgradePlayerAction(stream);
                 case PlayerActionType.LevelUpLinearUpgrade:
@@ -1264,8 +1270,7 @@ namespace Shapez2Multiplayer
                 case PlayerActionType.ClearIslandContent:
                     return DecodeClearIslandContentPlayerAction(stream);
                 default:
-                    Shapez2Multiplayer.logger.Error.Log("Tried to decode unknown player action");
-                    return null;
+                    throw new InvalidDataException("Invalid action tag");
             }
         }
         enum PlayerActionType : byte
@@ -1312,19 +1317,13 @@ namespace Shapez2Multiplayer
                 Encode(action, stream);
             }
         }
-        public static CombinedUndoablePlayerAction DecodeCombinedUndoablePlayerAction(Stream stream)
+        public static CombinedUndoablePlayerAction DecodeCombinedUndoablePlayerAction(Stream stream, int depth)
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
+            int count = ReadCount(reader);
+            if (count == 0) throw new InvalidDataException("Empty action batch");
             var Actions = new List<IPlayerAction>();
-            var length = reader.ReadInt32();
-            for (int i = 0; i < length; i++)
-            {
-                var action = DecodePlayerAction(stream);
-                if (action != null)
-                {
-                    Actions.Add(action);
-                }
-            }
+            for (int i = 0; i < count; i++) Actions.Add(DecodePlayerAction(stream, depth + 1));
             return new CombinedUndoablePlayerAction(Actions);
         }
         public static void Encode(ClearIslandContentPlayerAction clearIslandContentPlayerAction, Stream stream)
@@ -1341,7 +1340,7 @@ namespace Shapez2Multiplayer
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var IslandsToClear = new List<IslandId>();
-            int length = reader.ReadInt32();
+            int length = ReadCount(reader);
             for (int i = 0; i < length; i++)
             {
                 if (Shapez2Multiplayer.MapModel.TryGetIsland(DecodeGlobalChunkCoordinate(stream), out var island))
@@ -1349,7 +1348,7 @@ namespace Shapez2Multiplayer
                     IslandsToClear.Add(island.Id);
                 } else
                 {
-                    Shapez2Multiplayer.logger.Warning.Log("Island not found for ClearIslandContentPlayerAction, likely desync");
+                    throw new StaleEditException("Content target no longer exists");
                 }
             }
             return new ClearIslandContentPlayerAction(Shapez2Multiplayer.MapModel, Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer, IslandsToClear);
@@ -1361,22 +1360,27 @@ namespace Shapez2Multiplayer
             writer.Write(BuildingsToClear.Count);
             foreach (var building in BuildingsToClear)
             {
-                Encode(Shapez2Multiplayer.MapModel.GetBuilding(building).Tile_G, stream);
+                var model = Shapez2Multiplayer.MapModel!.GetBuilding(building);
+                Encode(model.Tile_G, stream);
+                Encode(model.Definition.Id, stream);
             }
         }
         public static ClearBuildingContentPlayerAction DecodeClearBuildingContentPlayerAction(Stream stream)
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var BuildingsToClear = new List<BuildingId>();
-            int length = reader.ReadInt32();
+            int length = ReadCount(reader);
             for (int i = 0; i < length; i++)
             {
-                if (Shapez2Multiplayer.MapModel.TryGetBuilding(DecodeGlobalTileCoordinate(stream), out var building))
+                var coordinate = DecodeGlobalTileCoordinate(stream);
+                var definition = DecodeBuildingDefinitionId(stream);
+                if (Shapez2Multiplayer.MapModel!.TryGetBuilding(coordinate, out var building) &&
+                    building.Tile_G.Equals(coordinate) && building.Definition.Id.Equals(definition))
                 {
                     BuildingsToClear.Add(building.Id);
                 } else
                 {
-                    Shapez2Multiplayer.logger.Warning.Log("Building not found for ClearBuildingContentPlayerAction, likely desync");
+                    throw new StaleEditException("Content target no longer exists");
                 }
             }
             return new ClearBuildingContentPlayerAction(Shapez2Multiplayer.MapModel, Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer, BuildingsToClear);
@@ -1410,34 +1414,33 @@ namespace Shapez2Multiplayer
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var ignorePlacementBlueprintCost = reader.ReadBoolean();
             var refundDeletionBlueprintCost = reader.ReadBoolean();
-            var place = new ActionModifyIsland.PlacePayload[reader.ReadInt32()];
+            var place = new ActionModifyIsland.PlacePayload[ReadCount(reader, 16)];
             for (int i = 0; i < place.Length; i++)
             {
-                place[i] = DecodeActionModifyIslandPlacePayload(stream); ;
+                place[i] = DecodeActionModifyIslandPlacePayload(stream);
             }
             var delete = new List<ActionModifyIsland.DeletePayload>();
-            int length = reader.ReadInt32();
+            int length = ReadCount(reader);
             for (int i = 0; i < length; i++)
             {
-                var payload = DecodeActionModifyIslandDeletePayload(stream);
-                if (payload.HasValue) delete.Add(payload.Value);
+                delete.Add(DecodeActionModifyIslandDeletePayload(stream));
             }
             return new ActionModifyIsland.Payload(place, delete, ignorePlacementBlueprintCost, refundDeletionBlueprintCost);
         }
         public static void Encode(ActionModifyIsland.DeletePayload deletePayload, Stream stream)
         {
-            Encode(Shapez2Multiplayer.MapModel.GetIsland(deletePayload.IslandId).Position, stream);
+            var island = Shapez2Multiplayer.MapModel.GetIsland(deletePayload.IslandId);
+            Encode(island.Position, stream);
+            Encode(island.DefinitionId, stream);
         }
-        public static ActionModifyIsland.DeletePayload? DecodeActionModifyIslandDeletePayload(Stream stream)
+        public static ActionModifyIsland.DeletePayload DecodeActionModifyIslandDeletePayload(Stream stream)
         {
             var Coordinate = DecodeGlobalChunkCoordinate(stream);
-            if (!Shapez2Multiplayer.MapModel.TryGetIsland(Coordinate, out var island))
-            {
-                Shapez2Multiplayer.logger.Warning.Log("Island not found for ActionModifyIsland.DeletePayload, likely desync");
-                return null;
-            }
+            var definition = DecodeIslandDefinitionId(stream);
+            if (!Shapez2Multiplayer.MapModel.TryGetIsland(Coordinate, out var island) ||
+                !island.Position.Equals(Coordinate) || !island.DefinitionId.Equals(definition))
+                throw new StaleEditException($"Island changed at {Coordinate}");
             var Id = island.Id;
-            DeletedIslandIds[Coordinate] = Id;
             return new ActionModifyIsland.DeletePayload(Id);
         }
         //public static byte[] Test(object obj)
@@ -1469,7 +1472,7 @@ namespace Shapez2Multiplayer
             writer.Write(placePayload.PlaceBuildings.Count);
             foreach (var placeBuildingPayload in placePayload.PlaceBuildings)
             {
-                Encode(placeBuildingPayload, stream);
+                Encode(placeBuildingPayload, stream, parent: null);
             }
         }
         public static readonly FieldInfo ActionModifyIslandPlacePayloadIslandId = AccessTools.Field(typeof(ActionModifyIsland.PlacePayload), nameof(ActionModifyIsland.PlacePayload.IslandId));
@@ -1483,36 +1486,32 @@ namespace Shapez2Multiplayer
                 globalChunkCoordinate = DecodeGlobalChunkCoordinate(stream);
                 if (Shapez2Multiplayer.MapModel.TryGetIsland(globalChunkCoordinate.Value, out IslandModel island))
                 {
-                    DeletedIslandIds.Remove(globalChunkCoordinate.Value);
                     islandId = island.Id;
-                } else if (DeletedIslandIds.TryGetValue(globalChunkCoordinate.Value, out IslandId id))
-                {
-                    islandId = id;
                 }
+                else throw new StaleEditException("Island move source missing");
             }
             var definition = DecodeIslandDefinition(stream);
             IIslandConfiguration configuration = null;
             if (reader.ReadBoolean())
             {
-                Type type = Type.GetType(reader.ReadString());
+                Type type = Type.GetType(reader.ReadString(), throwOnError: true);
                 if (typeof(IIslandConfiguration).IsAssignableFrom(type))
                 {
                     configuration = (IIslandConfiguration)Activator.CreateInstance(type);
                     configuration.Sync(serializationVisitor);
                 } else
                 {
-                    Shapez2Multiplayer.logger.Warning.Log($"Type {type.FullName} is not an IIslandConfiguration, skipping");
+                    throw new InvalidDataException("Invalid IIslandConfiguration type");
                 }
             }
             
             var Origin_GC = DecodeGlobalChunkCoordinate(stream);
             var rotation = DecodeGridRotation(stream);
-            var placeBuildings = new PlaceBuildingPayload[reader.ReadInt32()];
+            var placeBuildings = new PlaceBuildingPayload[ReadCount(reader, 12)];
             for (int i = 0; i < placeBuildings.Length; i++)
             {
-                placeBuildings[i] = DecodePlaceBuildingPayload(stream);
+                placeBuildings[i] = DecodePlaceBuildingPayload(stream, null, ResolveDefinition);
             }
-            if (globalChunkCoordinate.HasValue) DeletedIslandIds.Remove(globalChunkCoordinate.Value);
             var actionModifyIslandPlacePayload = new ActionModifyIsland.PlacePayload(definition, configuration, Origin_GC, rotation, placeBuildings);
             object boxed = actionModifyIslandPlacePayload;
             ActionModifyIslandPlacePayloadIslandId.SetValue(boxed, islandId);
@@ -1521,21 +1520,32 @@ namespace Shapez2Multiplayer
         public static void Encode(ActionModifyBuildings actionModifyBuildings, Stream stream)
         {
             using BinaryWriter writer = new BinaryWriter(stream, UTF8Encoding.UTF8, leaveOpen: true);
-            Encode(actionModifyBuildings.Data, stream);
+            Encode(actionModifyBuildings.Data, stream, id => Shapez2Multiplayer.MapModel!.GetIsland(id).Position);
             writer.Write(actionModifyBuildings.UseBunchEditMode);
         }
         public static ActionModifyBuildings DecodeActionModifyBuildings(Stream stream)
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
-            return new ActionModifyBuildings(Shapez2Multiplayer.MapModel, Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer, DecodeModifyBuildingsPayload(stream), reader.ReadBoolean());
+            return new ActionModifyBuildings(Shapez2Multiplayer.MapModel, Shapez2Multiplayer.GameSessionOrchestrator.LocalPlayer, DecodeModifyBuildingsPayload(stream, ResolveParent, ResolveDefinition), reader.ReadBoolean());
         }
-        public static void Encode(ModifyBuildingsPayload modifyBuildingsPayload, Stream stream)
+        private static IslandId ResolveParent(GlobalChunkCoordinate origin)
+        {
+            if (!Shapez2Multiplayer.MapModel!.TryGetIsland(origin, out var island) || !island.Position.Equals(origin))
+                throw new StaleEditException($"Missing parent at {origin}");
+            return island.Id;
+        }
+
+        private static IBuildingDefinition ResolveDefinition(BuildingDefinitionId id) =>
+            Shapez2Multiplayer.Mode!.Buildings.GetDefinition(id);
+
+        public static void Encode(ModifyBuildingsPayload modifyBuildingsPayload, Stream stream,
+            Func<IslandId, GlobalChunkCoordinate> parentOrigin)
         {
             using BinaryWriter writer = new BinaryWriter(stream, UTF8Encoding.UTF8, leaveOpen: true);
             writer.Write(modifyBuildingsPayload.Place.Count);
             foreach (var placeBuildingPayload in modifyBuildingsPayload.Place)
             {
-                Encode(placeBuildingPayload, stream);
+                Encode(placeBuildingPayload, stream, parentOrigin(placeBuildingPayload.IslandId));
             }
             writer.Write(modifyBuildingsPayload.Delete.Count);
             foreach (var deleteBuildingPayload in modifyBuildingsPayload.Delete)
@@ -1544,46 +1554,49 @@ namespace Shapez2Multiplayer
             }
             Encode(modifyBuildingsPayload.BlueprintCurrencyModification, stream);
         }
-        public static ModifyBuildingsPayload DecodeModifyBuildingsPayload(Stream stream)
+        public static ModifyBuildingsPayload DecodeModifyBuildingsPayload(Stream stream,
+            Func<GlobalChunkCoordinate, IslandId> resolveParent, Func<BuildingDefinitionId, IBuildingDefinition> resolveDefinition)
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
-            var place = new PlaceBuildingPayload[reader.ReadInt32()];
+            var place = new PlaceBuildingPayload[ReadCount(reader, 12)];
             for (int i = 0; i < place.Length; i++)
             {
-                place[i] = DecodePlaceBuildingPayload(stream);
+                place[i] = DecodePlaceBuildingPayload(stream, resolveParent, resolveDefinition);
             }
             var delete = new List<DeleteBuildingPayload>();
-            int length = reader.ReadInt32();
+            int length = ReadCount(reader);
             for (int i = 0; i < length; i++)
             {
-                var payload = DecodeDeleteBuildingPayload(stream);
-                if (payload.HasValue) delete.Add(payload.Value);
+                delete.Add(DecodeDeleteBuildingPayload(stream, Shapez2Multiplayer.MapModel!));
             }
             return new ModifyBuildingsPayload(place, delete, DecodeBlueprintCurrency(stream));
         }
         public static void Encode(DeleteBuildingPayload deleteBuildingPayload, Stream stream)
         {
             using BinaryWriter writer = new BinaryWriter(stream, UTF8Encoding.UTF8, leaveOpen: true);
-            Encode(Shapez2Multiplayer.MapModel.GetBuilding(deleteBuildingPayload.BuildingId).Tile_G, stream);
+            var building = Shapez2Multiplayer.MapModel.GetBuilding(deleteBuildingPayload.BuildingId);
+            Encode(building.Tile_G, stream);
+            Encode(building.Definition.Id, stream);
             writer.Write(deleteBuildingPayload.ForceAllowDelete);
         }
-        public static DeleteBuildingPayload? DecodeDeleteBuildingPayload(Stream stream)
+        public static DeleteBuildingPayload DecodeDeleteBuildingPayload(Stream stream, IMapModel map)
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var Coordinate = DecodeGlobalTileCoordinate(stream);
-            if (!Shapez2Multiplayer.MapModel.TryGetBuilding(Coordinate, out var building))
-            {
-                Shapez2Multiplayer.logger.Warning.Log("Building not found for DeleteBuildingPayload, likely desync");
-                return null;
-            }
+            var definition = DecodeBuildingDefinitionId(stream);
+            bool force = reader.ReadBoolean();
+            // Consume the complete record before looking up a mutable coordinate. Never
+            // execute a subset of a compound edit after a concurrent delete or replace.
+            if (!map.TryGetBuilding(Coordinate, out var building) ||
+                !building.Tile_G.Equals(Coordinate) || !building.Definition.Id.Equals(definition))
+                throw new StaleEditException($"Building changed at {Coordinate}");
             var Id = building.Id;
-            DeletedBuildingIds[Coordinate] = Id;
-            return new DeleteBuildingPayload(Id, reader.ReadBoolean());
+            return new DeleteBuildingPayload(Id, force);
         }
-        public static void Encode(PlaceBuildingPayload placeBuildingPayload, Stream stream)
+        public static void Encode(PlaceBuildingPayload placeBuildingPayload, Stream stream, GlobalChunkCoordinate? parent)
         {
             using BinaryWriter writer = new BinaryWriter(stream, UTF8Encoding.UTF8, leaveOpen: true);
-            if (placeBuildingPayload.BuildingId != null && Shapez2Multiplayer.MapModel.TryGetBuilding(placeBuildingPayload.BuildingId.Value, out BuildingModel building))
+            if (parent.HasValue && placeBuildingPayload.BuildingId != null && Shapez2Multiplayer.MapModel.TryGetBuilding(placeBuildingPayload.BuildingId.Value, out BuildingModel building))
             {
                 writer.Write(true);
                 Encode(building.Tile_G, stream);
@@ -1591,15 +1604,15 @@ namespace Shapez2Multiplayer
             {
                 writer.Write(false);
             }
-            //Encode(placeBuildingPayload.IslandId, stream);
-            writer.Write(placeBuildingPayload.IslandId.Id > 0);
-            if (placeBuildingPayload.IslandId.Id > 0) Encode(Shapez2Multiplayer.MapModel.GetIsland(placeBuildingPayload.IslandId).Position, stream);
-            Encode((BuildingDefinition)placeBuildingPayload.Definition, stream);
+            // The game assigns child buildings their new parent when restoring an island.
+            // Looking up the old parent here fails precisely when undoing its deletion.
+            writer.Write(parent.HasValue);
+            if (parent.HasValue) Encode(parent.Value, stream);
+            Encode(placeBuildingPayload.Definition.Id, stream);
             writer.Write(placeBuildingPayload.Configuration != null);
             if (placeBuildingPayload.Configuration != null)
             {
-                writer.Write(placeBuildingPayload.Configuration.GetType().AssemblyQualifiedName);
-                placeBuildingPayload.Configuration.Sync(serializationVisitor);
+                WriteConfiguration(placeBuildingPayload.Configuration, stream, writer);
             }
             writer.Write(placeBuildingPayload.SerializedState != null);
             if (placeBuildingPayload.SerializedState != null)
@@ -1612,60 +1625,40 @@ namespace Shapez2Multiplayer
             Encode(placeBuildingPayload.Transform_I, stream);
         }
         public static readonly FieldInfo PlaceBuildingPayloadBuildingId = AccessTools.Field(typeof(PlaceBuildingPayload), nameof(PlaceBuildingPayload.BuildingId));
-        public static PlaceBuildingPayload DecodePlaceBuildingPayload(Stream stream)
+        public static PlaceBuildingPayload DecodePlaceBuildingPayload(Stream stream,
+            Func<GlobalChunkCoordinate, IslandId>? resolveParent, Func<BuildingDefinitionId, IBuildingDefinition> resolveDefinition)
         {
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             BuildingId? buildingId = null;
             if (reader.ReadBoolean())
             {
+                if (resolveParent == null) throw new InvalidDataException("Move inside a restored island");
                 var Coordinate = DecodeGlobalTileCoordinate(stream);
-                if (Shapez2Multiplayer.MapModel.TryGetBuilding(Coordinate, out BuildingModel building))
+                if (Shapez2Multiplayer.MapModel!.TryGetBuilding(Coordinate, out BuildingModel building) && building.Tile_G.Equals(Coordinate))
                 {
-                    DeletedBuildingIds.Remove(Coordinate);
                     buildingId = building.Id;
-                } else if (DeletedBuildingIds.Remove(Coordinate, out BuildingId id))
-                {
-                    buildingId = id;
                 }
+                else throw new StaleEditException("Building move source missing");
             }
-            //var islandId = DecodeIslandId(stream);
-            IslandId? islandId = null;
-            if (reader.ReadBoolean())
-            {
-                var Coordinate = DecodeGlobalChunkCoordinate(stream);
-                if (Shapez2Multiplayer.MapModel.TryGetIsland(Coordinate, out IslandModel island))
-                {
-                    islandId = island.Id;
-                }
-                else if (DeletedIslandIds.TryGetValue(Coordinate, out IslandId id))
-                {
-                    islandId = id;
-                }
-            } else
-            {
-                islandId = new IslandId(0);
-            }
-            var definition = DecodeBuildingDefinition(stream);
+            if (reader.ReadBoolean() != (resolveParent != null)) throw new InvalidDataException("Invalid parent marker");
+            var islandId = resolveParent == null ? default(IslandId) : resolveParent(DecodeGlobalChunkCoordinate(stream));
+            var definition = resolveDefinition(DecodeBuildingDefinitionId(stream));
             IBuildingConfiguration configuration = null;
             if (reader.ReadBoolean())
             {
-                Type type = Type.GetType(reader.ReadString());
-                if (typeof(IBuildingConfiguration).IsAssignableFrom(type))
-                {
-                    configuration = (IBuildingConfiguration)Activator.CreateInstance(type);
-                    configuration.Sync(serializationVisitor);
-                }
-                else
-                {
-                    Shapez2Multiplayer.logger.Warning.Log($"Type {type.FullName} is not an IBuildingConfiguration, skipping");
-                }
+                configuration = ReadConfiguration(stream, reader);
             }
             byte[] serializedState = null;
-            if (reader.ReadBoolean()) serializedState = reader.ReadBytes(reader.ReadInt32());
+            if (reader.ReadBoolean())
+            {
+                int n = reader.ReadInt32();
+                if (n < 0 || n > stream.Length - stream.Position) throw new InvalidDataException("Invalid building state size");
+                serializedState = reader.ReadBytes(n);
+            }
             var additionalDataSavegameVersion = (GameVersion)reader.ReadInt32();
             var forceAllowPlace = reader.ReadBoolean();
             var transform_I = DecodeIslandTileTransform(stream);
-            var placeBuildingPayload = new PlaceBuildingPayload(islandId.Value, definition, configuration, transform_I, serializedState, additionalDataSavegameVersion, forceAllowPlace);
+            var placeBuildingPayload = new PlaceBuildingPayload(islandId, definition, configuration, transform_I, serializedState, additionalDataSavegameVersion, forceAllowPlace);
             object boxed = placeBuildingPayload;
             PlaceBuildingPayloadBuildingId.SetValue(boxed, buildingId);
             return (PlaceBuildingPayload)boxed;
@@ -1785,25 +1778,25 @@ namespace Shapez2Multiplayer
             concurrentPlacementData.IslandsCount = reader.ReadInt32();
             concurrentPlacementData.BuildingsCount = reader.ReadInt32();
             var _ExtraBuildingsToRemovePositions = concurrentPlacementData.ExtraBuildingsToRemovePositions;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _ExtraBuildingsToRemovePositions.Add(DecodeGlobalTileCoordinate(stream));
             }
             var _ExtraIslandsToRemovePositions = concurrentPlacementData.ExtraIslandsToRemovePositions;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _ExtraIslandsToRemovePositions.Add(DecodeGlobalChunkCoordinate(stream));
             }
             var _IslandsMap = concurrentPlacementData._IslandsMap;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _IslandsMap.Add(DecodeGlobalChunkCoordinate(stream), DecodeIslandPlacement(stream));
             }
             var _BuildingsMap = concurrentPlacementData._BuildingsMap;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _BuildingsMap.Add(DecodeGlobalTileCoordinate(stream), DecodeBuildingPlacement(stream));
@@ -1872,37 +1865,37 @@ namespace Shapez2Multiplayer
             flatPlacementData.CanAffordBlueprintCost = reader.ReadBoolean();
             flatPlacementData.CanFitChunkLimit = reader.ReadBoolean();
             var _ExtraBuildingsToRemovePositions = flatPlacementData.ExtraBuildingsToRemovePositions;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _ExtraBuildingsToRemovePositions.Add(DecodeGlobalTileCoordinate(stream));
             }
             var _ExtraIslandsToRemovePositions = flatPlacementData.ExtraIslandsToRemovePositions;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _ExtraIslandsToRemovePositions.Add(DecodeGlobalChunkCoordinate(stream));
             }
             var _Buildings = flatPlacementData._Buildings;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _Buildings.Add(DecodeBuildingPlacement(stream));
             }
             var _Islands = flatPlacementData._Islands;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _Islands.Add(DecodeIslandPlacement(stream));
             }
             var BuildingIndexMap = flatPlacementData.BuildingIndexMap;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 BuildingIndexMap.Add(DecodeGlobalTileCoordinate(stream), reader.ReadInt32());
             }
             var IslandIndexMap = flatPlacementData.IslandIndexMap;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 IslandIndexMap.Add(DecodeGlobalChunkCoordinate(stream), reader.ReadInt32());
@@ -1969,34 +1962,34 @@ namespace Shapez2Multiplayer
             overlappingPlacementData.CanAffordBlueprintCost = reader.ReadBoolean();
             overlappingPlacementData.CanFitChunkLimit = reader.ReadBoolean();
             var _ExtraBuildingsToRemovePositions = overlappingPlacementData._ExtraBuildingsToRemovePositions;
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _ExtraBuildingsToRemovePositions.Add(DecodeGlobalTileCoordinate(stream));
             }
             var _ExtraIslandsToRemovePositions = overlappingPlacementData._ExtraIslandsToRemovePositions;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 _ExtraIslandsToRemovePositions.Add(DecodeGlobalChunkCoordinate(stream));
             }
             var _IslandsMap = overlappingPlacementData._IslandsMap;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 var key = DecodeGlobalChunkCoordinate(stream);
-                var count2 = reader.ReadInt32();
+                var count2 = ReadCount(reader);
                 for (int v = 0; v < count2; v++)
                 {
                     _IslandsMap.AddValue(key, DecodeIslandPlacement(stream));
                 }
             }
             var _BuildingsMap = overlappingPlacementData._BuildingsMap;
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 var key = DecodeGlobalTileCoordinate(stream);
-                var count2 = reader.ReadInt32();
+                var count2 = ReadCount(reader);
                 for (int v = 0; v < count2; v++)
                 {
                     _BuildingsMap.AddValue(key, DecodeBuildingPlacement(stream));
@@ -2057,7 +2050,7 @@ namespace Shapez2Multiplayer
             IIslandConfiguration configuration = null;
             if (reader.ReadBoolean())
             {
-                Type configType = Type.GetType(reader.ReadString());
+                Type configType = Type.GetType(reader.ReadString(), throwOnError: true);
                 if (typeof(IIslandConfiguration).IsAssignableFrom(configType))
                 {
                     configuration = (IIslandConfiguration)Activator.CreateInstance(configType);
@@ -2065,7 +2058,7 @@ namespace Shapez2Multiplayer
                 }
                 else
                 {
-                    Shapez2Multiplayer.logger.Warning.Log($"Type {configType.FullName} is not an IIslandConfiguration, skipping");
+                    throw new InvalidDataException("Invalid island configuration type");
                 }
             }
             var state = new SimulationStateContainer();
@@ -2081,12 +2074,7 @@ namespace Shapez2Multiplayer
             writer.Write(buildingDescriptor.Configuration != null);
             if (buildingDescriptor.Configuration != null)
             {
-                writer.Write(buildingDescriptor.Configuration.GetType().AssemblyQualifiedName);
-                if (buildingDescriptor.Configuration is FluidProducerConfiguration fluidProducerConfiguration)
-                {
-                    Encode(fluidProducerConfiguration.ProvidingFlow, stream);
-                }
-                buildingDescriptor.Configuration.Sync(serializationVisitor);
+                WriteConfiguration(buildingDescriptor.Configuration, stream, writer);
             }
             //Encode(buildingDescriptor.State, stream);
             var state = buildingDescriptor.State.State;
@@ -2101,28 +2089,33 @@ namespace Shapez2Multiplayer
             IBuildingConfiguration configuration = null;
             if (reader.ReadBoolean())
             {
-                Type configurationType = Type.GetType(reader.ReadString());
-                if (typeof(IBuildingConfiguration).IsAssignableFrom(configurationType))
-                {
-                    if (configurationType == typeof(FluidProducerConfiguration))
-                    {
-                        configuration = new FluidProducerConfiguration(DecodeIFluidFlow(stream));
-                    }
-                    else
-                    {
-                        configuration = (IBuildingConfiguration)Activator.CreateInstance(configurationType);
-                    }
-                    configuration.Sync(serializationVisitor);
-                }
-                else
-                {
-                    Shapez2Multiplayer.logger.Warning.Log($"Type {configurationType.FullName} is not an IBuildingConfiguration, skipping");
-                }
+                configuration = ReadConfiguration(stream, reader);
             }
             var state = new SimulationStateContainer();
             if (reader.ReadBoolean()) state.Sync(serializationVisitor);
             return new BuildingDescriptor(type, tranform, configuration, state);
         }
+        private static void WriteConfiguration(IBuildingConfiguration configuration, Stream stream, BinaryWriter writer)
+        {
+            writer.Write(configuration.GetType().AssemblyQualifiedName);
+            if (configuration is FluidProducerConfiguration fluid) Encode(fluid.ProvidingFlow, stream);
+            configuration.Sync(serializationVisitor);
+        }
+
+        private static IBuildingConfiguration ReadConfiguration(Stream stream, BinaryReader reader)
+        {
+            Type type = Type.GetType(reader.ReadString(), throwOnError: true);
+            if (!typeof(IBuildingConfiguration).IsAssignableFrom(type) || type.IsAbstract)
+                throw new InvalidDataException("Invalid building configuration type");
+            // In 1.3 fluid producers require a flow in the constructor, including
+            // when placed as part of an island blueprint or restored by undo.
+            var config = type == typeof(FluidProducerConfiguration)
+                ? new FluidProducerConfiguration(DecodeIFluidFlow(stream))
+                : (IBuildingConfiguration)Activator.CreateInstance(type);
+            config.Sync(serializationVisitor);
+            return config;
+        }
+
         public static void Encode(IFluidFlow ifluidFlow, Stream stream)
         {
             if (ifluidFlow is BuffableFluidFlow buffableFluidFlow)
@@ -2135,6 +2128,7 @@ namespace Shapez2Multiplayer
                 stream.WriteByte((byte)FluidFlowTypes.FluidFlow);
                 Encode(fluidFlow, stream);
             }
+            else throw new InvalidDataException("Unsupported fluid flow");
         }
         public static IFluidFlow DecodeIFluidFlow(Stream stream)
         {
@@ -2142,7 +2136,7 @@ namespace Shapez2Multiplayer
             {
                 FluidFlowTypes.BuffableFluidFlow => DecodeBuffableFluidFlow(stream),
                 FluidFlowTypes.FluidFlow => DecodeFluidFlow(stream),
-                _ => null,
+                _ => throw new InvalidDataException("Invalid fluid flow"),
             };
         }
         public enum FluidFlowTypes : byte
@@ -2319,7 +2313,7 @@ namespace Shapez2Multiplayer
             using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
             var id = DecodeIslandDefinitionId(stream);
             //var layoutData = new List<KeyValuePair<ChunkVector, IslandChunkData>>();
-            //var count = reader.ReadInt32();
+            //var count = ReadCount(reader);
             //for (int i = 0; i < count; i++)
             //{
             //    layoutData.Add(new KeyValuePair<ChunkVector, IslandChunkData>((ChunkVector)bf.Deserialize(stream), DecodeIslandChunkData(stream)));
@@ -2378,7 +2372,7 @@ namespace Shapez2Multiplayer
         //public static BuildingConnectorData DecodeBuildingConnectorData(Stream stream)
         //{
         //    using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, leaveOpen: true);
-        //    var count = reader.ReadInt32();
+        //    var count = ReadCount(reader);
         //    //var allInputs = new IBuildingIO[reader.ReadInt32()];
         //    var allInputs = new IBuildingIO[count];
         //    for (int i = 0; i < allInputs.Length; i++)
@@ -2523,12 +2517,12 @@ namespace Shapez2Multiplayer
                 edgeTypes[i] = (ChunkEdgeType)stream.ReadByte();
             }
             var islandChunkData = new IslandChunkData(tile_IC, notches, tileNotchFlags_L, isBuildable, tileBuildableFlags_L, edgeTypes);
-            var count = reader.ReadInt32();
+            var count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 islandChunkData.TileVoidFlags_L[i] = reader.ReadBoolean();
             }
-            count = reader.ReadInt32();
+            count = ReadCount(reader);
             for (int i = 0; i < count; i++)
             {
                 islandChunkData.NotchDirections_L[i] = DecodeChunkDirection(stream);
@@ -2579,7 +2573,9 @@ namespace Shapez2Multiplayer
         }
         public static GridRotation DecodeGridRotation(Stream stream)
         {
-            return new GridRotation((byte)stream.ReadByte());
+            int value = stream.ReadByte();
+            if (value < 0) throw new EndOfStreamException();
+            return new GridRotation((byte)value);
         }
         enum PlacementDataTypes : byte
         {
