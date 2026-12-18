@@ -367,3 +367,4 @@ FodyWeavers.xsd
 /tmp/test/NetworkTests/*
 !/tmp/test/NetworkTests/NetworkTests.csproj
 !/tmp/test/NetworkTests/Program.cs
+!/tmp/test/NetworkTests/Latency.cs

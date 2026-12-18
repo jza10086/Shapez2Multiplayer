@@ -13,6 +13,8 @@ namespace Shapez2Multiplayer.Packets
         public EditKind Kind;
         public uint Origin;
         public uint Request;
+        public uint AfterRequest;
+        public bool ReuseBody;
         public int Buildings;
         public int Islands;
         public long Currency;
@@ -28,6 +30,19 @@ namespace Shapez2Multiplayer.Packets
             {
                 Kind = kind, Body = stream.ToArray(),
                 Currency = Shapez2Multiplayer.Research!.BlueprintCurrencyManager.BlueprintCurrency.TotalSub
+            };
+        }
+
+        internal bool CanFollow(uint lastAccepted) => AfterRequest == 0 || AfterRequest == lastAccepted;
+
+        internal PlayerActionPacket? ReceiptFor(PlayerActionPacket request)
+        {
+            if (!request.ReuseBody || request.Kind != EditKind.Edit || Kind != EditKind.Edit ||
+                Request != request.Request || Body.Length == 0 || !Body.AsSpan().SequenceEqual(request.Body)) return null;
+            return new PlayerActionPacket
+            {
+                Origin = Origin, Request = Request, Kind = Kind, ReuseBody = true,
+                Buildings = Buildings, Islands = Islands, Currency = Currency
             };
         }
 
@@ -48,6 +63,8 @@ namespace Shapez2Multiplayer.Packets
             if (Kind > EditKind.Rejected) throw new InvalidDataException("Invalid edit kind");
             Origin = reader.ReadUInt32();
             Request = reader.ReadUInt32();
+            AfterRequest = reader.ReadUInt32();
+            ReuseBody = reader.ReadBoolean();
             Buildings = reader.ReadInt32();
             Islands = reader.ReadInt32();
             Currency = reader.ReadInt64();
@@ -60,6 +77,8 @@ namespace Shapez2Multiplayer.Packets
             writer.Write((byte)Kind);
             writer.Write(Origin);
             writer.Write(Request);
+            writer.Write(AfterRequest);
+            writer.Write(ReuseBody);
             writer.Write(Buildings);
             writer.Write(Islands);
             writer.Write(Currency);

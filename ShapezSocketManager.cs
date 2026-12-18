@@ -140,6 +140,10 @@ namespace Shapez2Multiplayer
                 OnDisconnected(peer);
                 peer.Close();
             }
+            // Service() runs before PumpLinks. Flush now to avoid one frame
+            // of extra latency and keep next-frame repeats in a new datagram.
+            foreach (var manager in _socketManagers)
+                if (manager is ENetSocketManager enet && enet.Valid) enet.host.Flush();
         }
 
         private readonly HashSet<uint> closing = new HashSet<uint>();
@@ -152,35 +156,40 @@ namespace Shapez2Multiplayer
                 bool wasReady = link.Ready;
                 byte[]? data = link.Receive(frame, out bool transient);
                 if (!wasReady && link.Ready) OnConnected(connection);
-                if (data == null) return;
-                if (data.Length < 2 || data[0] != 0) throw new InvalidDataException("Unexpected routed packet");
-                Packet type = (Packet)data[1];
-                if (transient != (type == Packet.Cursor)) throw new InvalidDataException("Invalid message lane");
-                if (type == Packet.PlayerInfo || type == Packet.FinishedConnecting)
-                {
-                    if (!Connecting.Contains(connection)) throw new InvalidDataException("Duplicate session setup");
-                    PacketExtensions.Decode(data).Handle(connection);
-                    return;
-                }
-                if (!type.MayRelay() && type != Packet.PlayerAction && type != Packet.LevelUpPlayerLevelGoal)
-                    throw new InvalidDataException("Host-only packet");
-                if (Connecting.Contains(connection))
-                {
-                    if (type.IsPreview()) return;
-                    throw new InvalidDataException("Client is not ready");
-                }
-                if (type.IsPreview())
-                {
-                    if (Connecting.Count == 0) Dispatch(connection, data);
-                    return;
-                }
-                // Do not resolve coordinates until all earlier edits have executed.
-                if (deferred.Count >= 4096 || data.Length > PeerLink.MaxMessage - deferredBytes)
-                    throw new InvalidDataException("Pending command queue full");
-                deferred.Enqueue((connection, data));
-                deferredBytes += data.Length;
+                if (data != null) ProcessMessage(connection, data, transient);
+                while (link.TryTakeNext(out var next)) ProcessMessage(connection, next, false);
             }
             catch (Exception ex) { link.Fail(ex.ToString()); }
+        }
+
+        private void ProcessMessage(IConnection connection, byte[] data, bool transient)
+        {
+            if (data.Length < 2 || data[0] != 0) throw new InvalidDataException("Unexpected routed packet");
+            Packet type = (Packet)data[1];
+            if (transient != (type == Packet.Cursor)) throw new InvalidDataException("Invalid message lane");
+            if (type == Packet.PlayerInfo || type == Packet.FinishedConnecting)
+            {
+                if (!Connecting.Contains(connection)) throw new InvalidDataException("Duplicate session setup");
+                PacketExtensions.Decode(data).Handle(connection);
+                return;
+            }
+            if (!type.MayRelay() && type != Packet.PlayerAction && type != Packet.LevelUpPlayerLevelGoal)
+                throw new InvalidDataException("Host-only packet");
+            if (Connecting.Contains(connection))
+            {
+                if (type.IsPreview()) return;
+                throw new InvalidDataException("Client is not ready");
+            }
+            if (type.IsPreview())
+            {
+                if (Connecting.Count == 0) Dispatch(connection, data);
+                return;
+            }
+            // Do not resolve coordinates until all earlier edits have executed.
+            if (deferred.Count >= 4096 || data.Length > PeerLink.MaxMessage - deferredBytes)
+                throw new InvalidDataException("Pending command queue full");
+            deferred.Enqueue((connection, data));
+            deferredBytes += data.Length;
         }
 
         public void ApplyPending()

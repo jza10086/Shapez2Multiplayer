@@ -9,14 +9,14 @@ using Semver;
 using Game.Core.Coordinates;
 using Codec = Shapez2Multiplayer.Encoding;
 
-internal static class Program
+internal static partial class Program
 {
     static void Check(bool ok, string detail)
     {
         if (!ok) throw new Exception(detail);
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
         AssemblyLoadContext.Default.Resolving += (ctx, name) =>
         {
@@ -32,8 +32,12 @@ internal static class Program
         };
         try
         {
+            if (args.Contains("--latency")) { RunLatency(args); return; }
             TestFrames();
             TestFanout();
+            SplitLanes();
+            RecoverDatagram();
+            PredictionTests();
             Loopback();
             GameCodecs();
             DeletionRecords();
@@ -172,6 +176,151 @@ internal static class Program
         Console.WriteLine("PASS independent broadcast, join barrier and bounded simulation time");
     }
 
+    static void SplitLanes()
+    {
+        var wire = new List<byte[]>();
+        var returnWire = new List<byte[]>();
+        var a = new PeerLink((bytes, _) => { wire.Add(bytes); return true; });
+        var b = new PeerLink((bytes, _) => { returnWire.Add(bytes); return true; });
+        a.Pump(0);
+        b.Pump(0);
+        a.Receive(returnWire.Single(), out _);
+        b.Receive(wire.Single(), out _);
+        wire.Clear();
+        returnWire.Clear();
+        var large = new byte[512 * 1024];
+        new Random(71).NextBytes(large);
+        a.EnqueuePacket(large, Packet.PlayerAction);
+        a.Pump(1);
+        Check(wire.All(PeerLink.IsBulk), "large action sent on input lane");
+        // Simulate a delayed bulk channel. The independent small edit is sent
+        // and acknowledged immediately, but cannot execute before its parent.
+        var delayed = wire.ToList();
+        wire.Clear();
+        var small = new byte[] {0, (byte)Packet.PlayerAction, 1};
+        a.EnqueuePacket(small, Packet.PlayerAction);
+        a.Pump(17);
+        Check(!PeerLink.IsBulk(wire[0]), "regular edit starved by bulk transfer");
+        Check(b.Receive(wire[0], out _) == null, "dependent edit overtook blueprint");
+        delayed.AddRange(wire.Skip(1));
+        wire.Clear();
+        b.Pump(18);
+        Check(returnWire.Count == 1 && !PeerLink.IsBulk(returnWire[0]), "small channel waited for bulk ACK");
+        a.Receive(returnWire[0], out _);
+        returnWire.Clear();
+        wire.AddRange(delayed);
+        var delivered = new List<byte[]>();
+        for (int tick = 2; tick < 200 && !a.Idle; ++tick)
+        {
+            foreach (var frame in wire)
+            {
+                if (b.Receive(frame, out _) is byte[] data) delivered.Add(data);
+                while (b.TryTakeNext(out var next)) delivered.Add(next);
+            }
+            wire.Clear();
+            b.Pump(tick * 16);
+            foreach (var frame in returnWire) a.Receive(frame, out _);
+            returnWire.Clear();
+            a.Pump(tick * 16);
+        }
+        Check(a.Idle && b.Idle && delivered.Count == 2 && delivered[0].SequenceEqual(large) &&
+            delivered[1].SequenceEqual(small), "cross-channel commit order");
+        for (byte i = 1; i <= 20; i++)
+            a.EnqueuePacket(new byte[] {0, (byte)Packet.PlacementIndicatorData, i}, Packet.PlacementIndicatorData);
+        a.Pump(5000);
+        Check(wire.Count == 1 && b.Receive(wire.Single(), out _)![2] == 20, "preview backlog");
+        Console.WriteLine("PASS independent bulk scheduling, ordered delivery, preview coalescing");
+    }
+
+    static void RecoverDatagram()
+    {
+        var reliable = new Queue<byte[]>();
+        var repeats = new Queue<byte[]>();
+        var a = new PeerLink((bytes, ack) => { (ack ? reliable : repeats).Enqueue(bytes); return true; }, true);
+        var b = new PeerLink((bytes, reliableFlag) => { a.Receive(bytes, out _); return true; }, true);
+        a.Pump(0);
+        b.Receive(reliable.Dequeue(), out _);
+        b.Pump(0);
+        var edit = PacketExtensions.Encode(new PlayerActionPacket { Request = 1, Body = new byte[] { 1 } })!;
+        var step = PacketExtensions.Encode(new SimulationStepPacket { TicksElapsed = 1 })!;
+        a.EnqueuePacket(edit, Packet.PlayerAction);
+        a.EnqueuePacket(step, Packet.SimulationStep);
+        a.Pump(16);
+        Check(reliable.Count == 2 && repeats.Count == 0, "repeat must wait one flush");
+        a.Pump(32);
+        var first = repeats.Dequeue();
+        var second = repeats.Dequeue();
+        Check(b.Receive(second, out _) == null, "repeat skipped a gap");
+        Check(b.Receive(first, out var transient)!.SequenceEqual(edit) && !transient, "lost edit was not recovered");
+        Check(b.Receive(first, out _) == null && b.Receive(second, out _)!.SequenceEqual(step), "duplicate repeat or lost step");
+        Check(b.Receive(reliable.Dequeue(), out _) == null && b.Receive(reliable.Dequeue(), out _) == null, "duplicate execution");
+        b.Pump(200);
+        Check(a.Idle && b.Idle, "reliable receipt not drained");
+        a.EnqueuePacket(edit, Packet.PlayerAction);
+        a.Pump(216);
+        a.Pump(232);
+        Check(b.Receive(reliable.Dequeue(), out _)!.SequenceEqual(edit) && b.Receive(repeats.Dequeue(), out _) == null, "late repeat");
+        Console.WriteLine("PASS next-frame recovery, reliable deduplication and gap enforcement");
+    }
+
+    static void PredictionTests()
+    {
+        var model = new ActionModifyBuildings(null, null, default);
+        var grid = new List<byte>();
+        int applications = 0, reversals = 0;
+        var pending = new PredictionWindow((packet, local, budget) =>
+        {
+            byte cell = packet.Body[0];
+            if (grid.Contains(cell)) throw new StaleEditException("cell is occupied");
+            grid.Add(cell);
+            applications++;
+            return new PredictionWindow.Applied(model, model, 1, 1, new HashSet<GlobalTileCoordinate>
+                { new GlobalTileCoordinate(cell, 0, 0) });
+        }, edit =>
+        {
+            Check(grid.Count != 0 && edit.Tiles.Contains(new GlobalTileCoordinate(grid[^1], 0, 0)), "rollback order");
+            grid.RemoveAt(grid.Count - 1);
+            reversals++;
+        });
+        static PlayerActionPacket Place(uint id, byte cell) => new PlayerActionPacket { Request = id, Body = new[] {cell} };
+        Check(pending.Predict(Place(1,1), model) && pending.Predict(Place(2,2), model), "prediction skipped");
+        Check(pending.Overlaps(new HashSet<GlobalTileCoordinate>{new GlobalTileCoordinate(2,0,0)}) &&
+            !pending.Overlaps(new HashSet<GlobalTileCoordinate>{new GlobalTileCoordinate(3,0,0)}), "tile conflict");
+        Check(grid.Count - pending.Delta == 0 && pending.Confirm(Place(2,2)) == null, "out-of-order response");
+        Check(pending.Confirm(Place(1,1)) != null && pending.Delta == 1 && applications == 2 && reversals == 0, "double apply");
+        pending.Predict(Place(3,3), model);
+        pending.Reconcile(2, () => Check(grid.SequenceEqual(new byte[] {1}), "wrong baseline after rejection"));
+        Check(grid.SequenceEqual(new byte[] {1,3}) && pending.Delta == 1 && reversals == 2, "replay after rejection");
+        Check(pending.Confirm(Place(3,8)) == null, "nonmatching host edit accepted");
+        pending.Reconcile(3, () => grid.Add(8));
+        Check(!pending.Active && grid.SequenceEqual(new byte[] {1,8}), "host correction");
+        pending.Predict(Place(4,4), model);
+        pending.Predict(Place(5,5), model);
+        pending.Reconcile(null, () => grid.Add(4));
+        Check(pending.Confirm(Place(4,4)) == null && pending.Confirm(Place(5,5)) != null &&
+            grid.SequenceEqual(new byte[] {1,8,4,5}) && pending.Delta == 0, "conflict replayed an occupied cell");
+        Check(!pending.Predict(new PlayerActionPacket { Kind = EditKind.Undo }, model) &&
+            !pending.Predict(new PlayerActionPacket { Body = new byte[PredictionWindow.MaxBody+1] },model), "unsafe prediction");
+        for (byte i = 0; i < PredictionWindow.MaxRequests; i++)
+            Check(pending.Predict(Place((uint)(i + 10), (byte)(i + 20)), model), "prediction cap too low");
+        Check(!pending.Predict(Place(150, 200), model) && pending.IsFirst(10) && pending.IsLatest(137), "prediction cap");
+        pending.Clear();
+        Check(pending.Delta == 0 && !pending.Active, "session cleanup");
+        var copies = new SubmittedEdits();
+        var request = new PlayerActionPacket {Request=6, Body=new byte[300000]};
+        copies.Retain(request);
+        var commit = new PlayerActionPacket {Request=6, Origin=1, Body=request.Body.ToArray(), Buildings=5};
+        var receipt = commit.ReceiptFor(request)!;
+        Check(receipt != null && PacketExtensions.Encode(receipt)!.Length < 64, "large blueprint echo");
+        copies.Complete(receipt!);
+        Check(receipt!.Body.SequenceEqual(request.Body) && receipt.Buildings == 5, "receipt restoration");
+        commit.Body[0] = 99;
+        Check(commit.ReceiptFor(request) == null, "changed body acknowledged as identical");
+        try { copies.Complete(new PlayerActionPacket {Request=6,ReuseBody=true}); throw new Exception("duplicate receipt"); }
+        catch (InvalidDataException) { }
+        Console.WriteLine("PASS local confirmation, rejection, rollback, conflicting replay, compact blueprint receipt");
+    }
+
     static void Loopback()
     {
         Check(ENet.Library.Initialize(), "ENet initialization");
@@ -181,9 +330,9 @@ internal static class Program
             using var client = new ENet.Host();
             var address = new ENet.Address { Port = (ushort)Random.Shared.Next(21000, 38000) };
             address.SetIP("127.0.0.1");
-            server.Create(address, 2, 2);
+            server.Create(address, 2, 3);
             client.Create();
-            var outbound = new ENetConnection(client.Connect(address, 2), true);
+            var outbound = new ENetConnection(client.Connect(address, 3), true);
             ENetConnection? inbound = null;
             var expected = new byte[1024 * 1024 + 39];
             new Random(552).NextBytes(expected);
@@ -215,7 +364,7 @@ internal static class Program
                 Thread.Sleep(1);
             }
             Check(arrived && cursor && outbound.Link.Idle, "ENet delivery or receipt missing");
-            Console.WriteLine("PASS native ENet loopback, two channels, 1 MiB + 39 bytes");
+            Console.WriteLine("PASS native ENet loopback, three channels, 1 MiB + 39 bytes");
         }
         finally { ENet.Library.Deinitialize(); }
     }
@@ -263,6 +412,16 @@ internal static class Program
         var oldParent = LocalId(37);
         var origin = new GlobalChunkCoordinate(-104, 767, 1);
         var payload = new PlaceBuildingPayload(oldParent, definition, null, transform, new byte[] {3, 5, 8}, default, false);
+        var plain = new PlaceBuildingPayload(oldParent, definition, null, transform, null, default, false);
+        bool Eligible(ModifyBuildingsPayload data, bool predict = true)
+        {
+            int changes = 0, delta = 0;
+            return ActionSync.Measure(new ActionModifyBuildings(null, null, data), ref changes, ref delta, predict);
+        }
+        var paid = new ModifyBuildingsPayload(new[] { plain }, Array.Empty<DeleteBuildingPayload>(), new Game.Core.Blueprint.BlueprintCurrency(-1, 0));
+        var oversized = new ModifyBuildingsPayload(Enumerable.Repeat(plain, 65).ToArray());
+        Check(Eligible(new ModifyBuildingsPayload(new[] { plain })) && !Eligible(new ModifyBuildingsPayload(new[] { payload })) &&
+            !Eligible(paid) && !Eligible(oversized) && Eligible(paid, false) && Eligible(oversized, false), "prediction eligibility");
         using var buffer = new MemoryStream();
         Codec.Encode(new ModifyBuildingsPayload(new[] {payload, payload}), buffer, id =>
         {
@@ -296,6 +455,7 @@ internal static class Program
         }
         Verify(typeof(PlayerActionManager), "ExecuteScheduledActions");
         Verify(typeof(PlayerActionManager), "ExecuteActionImmediately_INTERNAL", "action");
+        Verify(typeof(PlayerActionManager), "CanUndo");
         Verify(typeof(PlayerActionManager), "Undo");
         Verify(typeof(PlayerActionManager), "Redo");
         Verify(typeof(ResearchPlayerLevelGoalManager), "TryLevelUp", "goalId");
@@ -363,9 +523,10 @@ internal static class Program
             Check(!reference.GetProperty("ModId").GetString()!.Contains("__UILIB_MODID__"), "unresolved manifest ID");
             SemVersionRange.Parse(reference.GetProperty("Version").GetString()!);
         }
-        var packet = new PlayerActionPacket { Kind = EditKind.Undo, Request = 41, Origin = 7, Body = new byte[] {1,2,3} };
+        var packet = new PlayerActionPacket { Kind = EditKind.Undo, Request = 41, AfterRequest = 40, Origin = 7, Body = new byte[] {1,2,3} };
         var decoded = (PlayerActionPacket)PacketExtensions.Decode(PacketExtensions.Encode(packet)!);
         Check(decoded.Kind == EditKind.Undo && decoded.Origin == 7 && decoded.Request == 41 && decoded.Body.SequenceEqual(packet.Body), "commit");
+        Check(decoded.CanFollow(40) && !decoded.CanFollow(39), "undo followed rejected edit");
         foreach (var type in Enum.GetValues<Packet>())
             Check(PacketExtensions.GetFromType(type.GetPacket().GetType()) == type, "packet map " + type);
         Console.WriteLine("PASS game version range, 64-bit inventory, request framing, packet IDs");

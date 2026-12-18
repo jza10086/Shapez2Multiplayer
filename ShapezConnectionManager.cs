@@ -96,37 +96,42 @@ namespace Shapez2Multiplayer
             while (frames.TryDequeue(out var frame))
             {
                 var data = link.Receive(frame, out bool transient);
-                if (data == null) continue;
-                Packet type = PacketExtensions.PacketFromData(data);
-                if (transient != (type == Packet.Cursor)) throw new InvalidDataException("Invalid message lane");
-                if (type.IsPreview())
+                if (data != null) ProcessMessage(data, transient);
+                while (link.TryTakeNext(out var next)) ProcessMessage(next, false);
+            }
+        }
+
+        private void ProcessMessage(byte[] data, bool transient)
+        {
+            Packet type = PacketExtensions.PacketFromData(data);
+            if (transient != (type == Packet.Cursor)) throw new InvalidDataException("Invalid message lane");
+            if (type.IsPreview())
+            {
+                if (FinishedConnecting)
                 {
-                    if (FinishedConnecting)
-                    {
-                        try { Dispatch(data); }
-                        catch (Exception ex) { Shapez2Multiplayer.logger.Warning.Log($"Skipped {type}: {ex.Message}"); }
-                    }
-                    continue;
+                    try { Dispatch(data); }
+                    catch (Exception ex) { Shapez2Multiplayer.logger.Warning.Log($"Skipped {type}: {ex.Message}"); }
                 }
-                if (type == Packet.Savegame)
-                {
-                    if (loading || FinishedConnecting) throw new InvalidDataException("Unexpected save");
-                    loading = true;
-                    Dispatch(data);
-                }
-                else if (type == Packet.UniversalID || type == Packet.UpdateConnectionInfo ||
-                         type == Packet.Pause || type == Packet.DisconnectReason)
-                {
-                    if (type == Packet.Pause && !FinishedConnecting) throw new InvalidDataException("Unexpected pause");
-                    Dispatch(data);
-                }
-                else
-                {
-                    if (!FinishedConnecting || commands.Count >= 4096 || data.Length > PeerLink.MaxMessage - pendingBytes)
-                        throw new InvalidDataException("Unexpected or oversized command queue");
-                    commands.Enqueue(data);
-                    pendingBytes += data.Length;
-                }
+                return;
+            }
+            if (type == Packet.Savegame)
+            {
+                if (loading || FinishedConnecting) throw new InvalidDataException("Unexpected save");
+                loading = true;
+                Dispatch(data);
+            }
+            else if (type == Packet.UniversalID || type == Packet.UpdateConnectionInfo ||
+                     type == Packet.Pause || type == Packet.DisconnectReason)
+            {
+                if (type == Packet.Pause && !FinishedConnecting) throw new InvalidDataException("Unexpected pause");
+                Dispatch(data);
+            }
+            else
+            {
+                if (!FinishedConnecting || commands.Count >= 4096 || data.Length > PeerLink.MaxMessage - pendingBytes)
+                    throw new InvalidDataException("Unexpected or oversized command queue");
+                commands.Enqueue(data);
+                pendingBytes += data.Length;
             }
         }
 
@@ -159,7 +164,9 @@ namespace Shapez2Multiplayer
             InfoConnection? origin = null;
             if (from.HasValue && !ConnectionsDict.TryGetValue(from.Value, out origin) &&
                 PacketExtensions.PacketFromData(data).IsPreview()) return;
-            packet.Handle(null, origin);
+            if (packet is UpdateBuildingConfigurationPacket)
+                ActionSync.ApplyConfiguration(() => packet.Handle(null, origin));
+            else packet.Handle(null, origin);
         }
 
         public bool SendToAll(IPacket packet) => Send(packet);
@@ -221,7 +228,11 @@ namespace Shapez2Multiplayer
                 try
                 {
                     PollFrames(link);
-                    lock (serviceLock) link.Pump(PeerLink.Now);
+                    lock (serviceLock)
+                    {
+                        link.Pump(PeerLink.Now);
+                        if (ConnectionManager is ENetConnectionManager enet && enet.Connected) enet.host.Flush();
+                    }
                     if (link.TotalBytes != 0 && MultiplayerCore.ConnectingDialog != null)
                     {
                         var progress = new RawText($" {link.ReceivedBytes / 1024}/{link.TotalBytes / 1024} KiB");

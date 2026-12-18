@@ -1,6 +1,6 @@
 ﻿{
-  "Version": "1.2.0",
-  "Description": "Multiplayer for shapez 2 (community fork, protocol 2)",
+  "Version": "1.2.1",
+  "Description": "Multiplayer for shapez 2 (community fork, protocol 3)",
   "Author": "Bknibb, jza10086 (community fork)",
   "AffectsSaveGames": false,
   "DisablesAchievements": false,

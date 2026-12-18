@@ -3,47 +3,77 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using K4os.Compression.LZ4;
+using Shapez2Multiplayer.Packets;
 
 namespace Shapez2Multiplayer.Networking
 {
-    // One instance per peer. Steam/ENet provide reliable ordered delivery, receipts
-    // bound the amount in flight. A rejected send never advances the queue.
+    // Commands and bulk transfers have independent flow control. Order numbers
+    // preserve causality across channels even when a small command arrives first.
     public sealed class PeerLink
     {
         public static long Now => System.Diagnostics.Stopwatch.GetTimestamp() * 1000 / System.Diagnostics.Stopwatch.Frequency;
+        public const string Version = "3";
         public const int Block = 32 * 1024;
-        public const int Header = 21;
+        public const int BulkBlock = 4096;
+        public const int Header = 25;
         public const int MaxFrame = Block + Header;
         public const int MaxMessage = 256 * 1024 * 1024;
-        private const uint Protocol = 0x025A5053; // SPZ, protocol 2
-        private const byte Hello = 0, Data = 1, Receipt = 2, Cursor = 3;
+        private const uint Protocol = 0x035A5053; // SPZ, protocol 3
+        private const byte Hello = 0, Data = 1, Receipt = 2, Cursor = 3, Bulk = 4, BulkReceipt = 5, Repeat = 6;
         private const int Window = 32;
         private const int Budget = 8;
         private const int TimeoutMs = 60000;
 
         private readonly Func<byte[], bool, bool> send;
-        private readonly Queue<Message> outgoing = new Queue<Message>();
+        private readonly bool repeatSmallCommands;
+        private readonly List<Message> repeats = new List<Message>();
+        private readonly Dictionary<uint, byte[]> early = new Dictionary<uint, byte[]>();
+        private readonly Lane commands = new Lane(Data, Receipt, Block);
+        private readonly Lane bulk = new Lane(Bulk, BulkReceipt, BulkBlock);
         private readonly Dictionary<uint, byte[]> cursors = new Dictionary<uint, byte[]>();
-        private byte[]? partial;
-        private int queued, written, expected;
-        private uint sent, confirmed, received, acknowledged, nextCursor, lastCursor;
+        private readonly Dictionary<(uint, Packet), byte[]> previews = new Dictionary<(uint, Packet), byte[]>();
+        private readonly Dictionary<uint, byte[]> waiting = new Dictionary<uint, byte[]>();
+        private int queued, waitingBytes;
+        private uint outgoingOrder, incomingOrder, nextCursor, lastCursor;
         private bool greeted;
-        private long? stalledSince;
-        private long? partialSince;
+        private long nextPreview;
+        private long? handshakeSince, gapSince;
         public bool Ready { get; private set; }
         public string? Failure { get; private set; }
-        public bool Idle => outgoing.Count == 0 && sent == confirmed && received == acknowledged;
-        public int ReceivedBytes => written;
-        public int TotalBytes => partial?.Length ?? 0;
+        public bool Idle => commands.Idle && bulk.Idle && waiting.Count == 0 && early.Count == 0;
+        public int ReceivedBytes => commands.Written;
+        public int TotalBytes => commands.Partial?.Length ?? 0;
+        public static bool IsBulk(byte[] frame) => frame[4] == Bulk || frame[4] == BulkReceipt;
+
+        private sealed class Lane
+        {
+            public readonly byte Kind, Ack;
+            public readonly int Slice;
+            public readonly Queue<Message> Queue = new Queue<Message>();
+            public uint Sent, Confirmed, Received, Acknowledged, Order;
+            public byte[]? Partial;
+            public int Written, Expected;
+            public long? StalledSince, PartialSince;
+            public bool Idle => Queue.Count == 0 && Sent == Confirmed && Received == Acknowledged && Partial == null;
+
+            public Lane(byte kind, byte ack, int slice)
+            {
+                Kind = kind;
+                Ack = ack;
+                Slice = slice;
+            }
+        }
 
         private sealed class Message
         {
             public readonly byte[] Bytes;
             public readonly int Size;
+            public readonly uint Order;
             public int Offset;
 
-            public Message(byte[] bytes)
+            public Message(byte[] bytes, uint order)
             {
+                Order = order;
                 Size = bytes.Length;
                 Bytes = bytes;
                 if (Size < 256) return;
@@ -53,35 +83,65 @@ namespace Shapez2Multiplayer.Networking
             }
         }
 
-        public PeerLink(Func<byte[], bool, bool> sendFrame) => send = sendFrame;
+        public PeerLink(Func<byte[], bool, bool> sendFrame, bool repeatSmallCommands = false)
+        {
+            send = sendFrame;
+            this.repeatSmallCommands = repeatSmallCommands;
+        }
+
+        // Only single, uncompressed edits and simulation steps may be repeated.
+        private static bool CanRepeat(ReadOnlySpan<byte> data) =>
+            data.Length >= 2 && data.Length < 256 && data[0] == 0 &&
+            (data[1] == (byte)Packet.PlayerAction || data[1] == (byte)Packet.SimulationStep);
 
         public void Fail(string reason) => Failure ??= reason;
+
+        private static uint Origin(byte[] bytes) => bytes.Length >= 6 && bytes[0] == 1
+            ? BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(1)) : 0;
+
+        public bool EnqueuePacket(byte[] bytes, Packet type)
+        {
+            if (Failure != null) return false;
+            if (type == Packet.Cursor) return Enqueue(bytes, true);
+            if (IsCoalesced(type))
+            {
+                // Superseded visual state should never take space from edits.
+                var key = (Origin(bytes), type);
+                if (bytes.Length > Block + 8 || (previews.Count >= 128 && !previews.ContainsKey(key))) return false;
+                previews[key] = bytes;
+                return true;
+            }
+            return Queue(bytes, type == Packet.PlayerAction && bytes.Length > PredictionWindow.MaxBody ? bulk : commands);
+        }
+
+        private static bool IsCoalesced(Packet type) => type == Packet.PlacementIndicatorData ||
+            type == Packet.UpdateBuildingMassSelection || type == Packet.UpdateIslandMassSelection;
 
         public bool Enqueue(byte[] bytes, bool transient = false)
         {
             if (Failure != null) return false;
-            if (transient)
-            {
-                if (bytes.Length == 0 || bytes.Length > 1100) return false;
-                // The host can relay several different players within one update.
-                uint origin = bytes.Length >= 6 && bytes[0] == 1
-                    ? BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(1)) : 0;
-                if (cursors.Count >= 128 && !cursors.ContainsKey(origin)) return false;
-                cursors[origin] = bytes;
-                return true;
-            }
-            if (bytes.Length == 0 || bytes.Length > MaxMessage - queued || outgoing.Count >= 8192)
+            if (!transient) return Queue(bytes, commands);
+            if (bytes.Length == 0 || bytes.Length > 1100) return false;
+            uint origin = Origin(bytes);
+            if (cursors.Count >= 128 && !cursors.ContainsKey(origin)) return false;
+            cursors[origin] = bytes;
+            return true;
+        }
+
+        private bool Queue(byte[] bytes, Lane lane)
+        {
+            if (bytes.Length == 0 || bytes.Length > MaxMessage - queued || commands.Queue.Count + bulk.Queue.Count >= 8192)
             {
                 Fail("Reliable queue capacity exceeded");
                 return false;
             }
-            outgoing.Enqueue(new Message(bytes));
+            lane.Queue.Enqueue(new Message(bytes, checked(++outgoingOrder)));
             queued += bytes.Length;
             return true;
         }
 
         private static byte[] Frame(byte kind, uint sequence, ReadOnlySpan<byte> payload = default,
-            int offset = 0, int length = 0, int size = 0)
+            int offset = 0, int length = 0, int size = 0, uint order = 0)
         {
             var frame = new byte[Header + payload.Length];
             BinaryPrimitives.WriteUInt32LittleEndian(frame, Protocol);
@@ -90,6 +150,7 @@ namespace Shapez2Multiplayer.Networking
             BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(9), offset);
             BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(13), length);
             BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(17), size);
+            BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(21), order);
             payload.CopyTo(frame.AsSpan(Header));
             return frame;
         }
@@ -97,44 +158,82 @@ namespace Shapez2Multiplayer.Networking
         public void Pump(long now)
         {
             if (Failure != null) return;
-            if (partial != null && now - (partialSince ??= now) > TimeoutMs)
-                Fail("Incomplete transfer timed out");
-            if (!Ready || !Idle)
+            if (!Ready && now - (handshakeSince ??= now) > TimeoutMs)
             {
-                if (now - (stalledSince ??= now) > TimeoutMs) Fail("Protocol handshake or reliable send timed out");
+                Fail("Protocol handshake timed out");
+                return;
             }
-            else stalledSince = null;
-            if (Failure != null) return;
             if (!greeted)
             {
                 if (!send(Frame(Hello, 0), true)) return;
                 greeted = true;
             }
             if (!Ready) return;
-            if (received != acknowledged)
+            if (waiting.Count > 0 && now - (gapSince ??= now) > TimeoutMs)
             {
-                if (!send(Frame(Receipt, received), true)) return;
-                acknowledged = received;
-                // Continuous one-way traffic can keep an ACK due every update.
-                // A successfully flushed ACK is progress for a receive-only peer.
-                if (Idle) stalledSince = null;
+                Fail("Missing ordered command");
+                return;
             }
-            for (int i = 0; i < Budget && outgoing.Count > 0 && sent - confirmed < Window; i++)
+            // Send once in the next update, so the two copies are in different
+            // UDP datagrams. A loss of the repeat needs no recovery.
+            foreach (var m in repeats) send(Frame(Repeat, 0, m.Bytes, order: m.Order), false);
+            repeats.Clear();
+            PumpLane(commands, now);
+            if (Failure != null) return;
+            foreach (var bytes in cursors.Values) send(Frame(Cursor, ++nextCursor, bytes), false);
+            cursors.Clear();
+            if (now >= nextPreview && previews.Count > 0 && bulk.Queue.Count == 0 && bulk.Sent - bulk.Confirmed < Window)
             {
-                Message m = outgoing.Peek();
-                int n = Math.Min(Block, m.Bytes.Length - m.Offset);
-                if (!send(Frame(Data, sent + 1, m.Bytes.AsSpan(m.Offset, n), m.Offset, m.Bytes.Length, m.Size), true))
+                foreach (var bytes in previews.Values)
+                {
+                    if (bytes.Length > MaxMessage - queued) break;
+                    bulk.Queue.Enqueue(new Message(bytes, 0));
+                    queued += bytes.Length;
+                }
+                previews.Clear();
+                nextPreview = now + 100;
+            }
+            PumpLane(bulk, now);
+        }
+
+        private void PumpLane(Lane lane, long now)
+        {
+            if (lane.Partial != null && now - (lane.PartialSince ??= now) > TimeoutMs)
+            {
+                Fail("Incomplete transfer timed out");
+                return;
+            }
+            if (lane.Queue.Count != 0 || lane.Sent != lane.Confirmed || lane.Received != lane.Acknowledged)
+            {
+                if (now - (lane.StalledSince ??= now) > TimeoutMs)
+                {
+                    Fail("Reliable send timed out");
                     return;
-                sent++;
+                }
+            }
+            else lane.StalledSince = null;
+            if (lane.Received != lane.Acknowledged)
+            {
+                if (!send(Frame(lane.Ack, lane.Received), true)) return;
+                lane.Acknowledged = lane.Received;
+                if (lane.Sent == lane.Confirmed && lane.Queue.Count == 0) lane.StalledSince = null;
+            }
+            for (int i = 0; i < Budget && lane.Queue.Count > 0 && lane.Sent - lane.Confirmed < Window; i++)
+            {
+                Message m = lane.Queue.Peek();
+                int n = Math.Min(lane.Slice, m.Bytes.Length - m.Offset);
+                if (!send(Frame(lane.Kind, lane.Sent + 1, m.Bytes.AsSpan(m.Offset, n),
+                    m.Offset, m.Bytes.Length, m.Size, m.Order), true)) return;
+                lane.Sent++;
                 m.Offset += n;
                 if (m.Offset == m.Bytes.Length)
                 {
+                    if (repeatSmallCommands && lane == commands && m.Size < 256 && CanRepeat(m.Bytes))
+                        repeats.Add(m);
                     queued -= m.Size;
-                    outgoing.Dequeue();
+                    lane.Queue.Dequeue();
                 }
             }
-            foreach (var bytes in cursors.Values) send(Frame(Cursor, ++nextCursor, bytes), false);
-            cursors.Clear();
         }
 
         public byte[]? Receive(byte[] frame, out bool transient)
@@ -148,7 +247,6 @@ namespace Shapez2Multiplayer.Networking
             if (kind == Hello && !Ready && seq == 0 && n == 0)
             {
                 Ready = true;
-                stalledSince = null;
                 return null;
             }
             if (kind == Cursor)
@@ -159,35 +257,83 @@ namespace Shapez2Multiplayer.Networking
                 transient = true;
                 return frame.AsSpan(Header).ToArray();
             }
-            if (!Ready) throw new InvalidDataException("Missing protocol handshake");
-            if (kind == Receipt && n == 0 && seq - confirmed <= sent - confirmed)
+            // ENet may hold an entire reliable channel while retrying one lost
+            // datagram. Accept only the exact next command, never skip a gap.
+            // The original still drives reliable ACKs and verifies the copy.
+            uint order = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(21));
+            if (kind == Repeat)
             {
-                if (seq != confirmed) stalledSince = null;
-                confirmed = seq;
+                if (!Ready || !repeatSmallCommands || order != incomingOrder + 1 || early.Count >= Window) return null;
+                if (seq != 0 || !CanRepeat(frame.AsSpan(Header))) throw new InvalidDataException("Invalid command repeat");
+                byte[] copy = frame.AsSpan(Header).ToArray();
+                early.Add(order, copy);
+                incomingOrder = order;
+                gapSince = null;
+                return copy;
+            }
+            if (!Ready) throw new InvalidDataException("Missing protocol handshake");
+            Lane lane = IsBulk(frame) ? bulk : commands;
+            if (kind == lane.Ack && n == 0 && seq - lane.Confirmed <= lane.Sent - lane.Confirmed)
+            {
+                if (seq != lane.Confirmed) lane.StalledSince = null;
+                lane.Confirmed = seq;
                 return null;
             }
             int offset = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(9));
             int length = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(13));
             int size = BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(17));
-            if (kind != Data || seq != received + 1 || offset != written || length <= 0 ||
-                length > size || size > MaxMessage || n <= 0 || n != Math.Min(Block, length - offset) ||
-                (partial != null && (size != expected || length != partial.Length)))
+            if (kind != lane.Kind || seq != lane.Received + 1 || offset != lane.Written || length <= 0 ||
+                length > size || size > MaxMessage || n <= 0 || n != Math.Min(lane.Slice, length - offset) ||
+                (order == 0 && (lane != bulk || size > Block + 8)) ||
+                (lane.Partial != null && (size != lane.Expected || length != lane.Partial.Length || order != lane.Order)))
                 throw new InvalidDataException("Invalid or out-of-order reliable frame");
-            partial ??= new byte[length];
-            expected = size;
-            Buffer.BlockCopy(frame, Header, partial, offset, n);
-            written += n;
-            received = seq;
-            partialSince = null;
-            if (written != length) return null;
-            byte[] data = partial;
-            partial = null;
-            written = 0;
-            if (size == length) return data;
-            var raw = new byte[size];
-            if (LZ4Codec.Decode(data, 0, length, raw, 0, size) != size)
-                throw new InvalidDataException("Invalid compressed payload");
-            return raw;
+            lane.Partial ??= new byte[length];
+            lane.Expected = size;
+            lane.Order = order;
+            Buffer.BlockCopy(frame, Header, lane.Partial, offset, n);
+            lane.Written += n;
+            lane.Received = seq;
+            lane.PartialSince = null;
+            if (order == incomingOrder + 1) gapSince = null;
+            if (lane.Written != length) return null;
+            byte[] data = lane.Partial;
+            lane.Partial = null;
+            lane.Written = 0;
+            if (size != length)
+            {
+                var raw = new byte[size];
+                if (LZ4Codec.Decode(data, 0, length, raw, 0, size) != size)
+                    throw new InvalidDataException("Invalid compressed payload");
+                data = raw;
+            }
+            if (order == 0)
+            {
+                if (!IsCoalesced(PacketExtensions.PacketFromData(data))) throw new InvalidDataException("Illegal preview bypass");
+                return data;
+            }
+            if (lane == commands && early.Remove(order, out var copySeen))
+            {
+                if (!copySeen.AsSpan().SequenceEqual(data)) throw new InvalidDataException("Inconsistent command repeat");
+                return null;
+            }
+            if (order == incomingOrder + 1)
+            {
+                incomingOrder = order;
+                return data;
+            }
+            if (order <= incomingOrder || order - incomingOrder > 4096 || size > MaxMessage - waitingBytes ||
+                !waiting.TryAdd(order, data)) throw new InvalidDataException("Invalid command ordering or backlog");
+            waitingBytes += size;
+            return null;
+        }
+
+        public bool TryTakeNext(out byte[] data)
+        {
+            if (!waiting.Remove(incomingOrder + 1, out data)) return false;
+            incomingOrder++;
+            waitingBytes -= data.Length;
+            gapSince = null;
+            return true;
         }
     }
 }

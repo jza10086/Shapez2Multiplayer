@@ -29,7 +29,7 @@ namespace Shapez2Multiplayer
         }
 
         public PeerLink Link { get; }
-        public bool Send(byte[] data, Packets.Packet type) => Link.Enqueue(data, type == Packets.Packet.Cursor);
+        public bool Send(byte[] data, Packets.Packet type) => Link.EnqueuePacket(data, type);
 
         private bool Transmit(byte[] frame, bool reliable)
         {

@@ -13,7 +13,7 @@ namespace Shapez2Multiplayer
         public ENetConnection(Peer peer, bool host = false)
         {
             Peer = peer;
-            Link = new PeerLink(Transmit);
+            Link = new PeerLink(Transmit, repeatSmallCommands: true);
             UniversalId = host ? 0 : MultiplayerCore.CurrentUniversalId++;
         }
 
@@ -28,13 +28,15 @@ namespace Shapez2Multiplayer
         }
 
         public PeerLink Link { get; }
-        public bool Send(byte[] data, Packets.Packet type) => Link.Enqueue(data, type == Packets.Packet.Cursor);
+        public bool Send(byte[] data, Packets.Packet type) => Link.EnqueuePacket(data, type);
 
         private bool Transmit(byte[] frame, bool reliable)
         {
             var packet = new ENet.Packet();
             packet.Create(frame, reliable ? PacketFlags.Reliable : PacketFlags.None);
-            if (Peer.Send((byte)(reliable ? 0 : 1), ref packet)) return true;
+            // Channel 0 carries input and commits, 1 cursors and one-shot repeats, 2 blueprints and selection previews.
+            byte channel = !reliable ? (byte)1 : PeerLink.IsBulk(frame) ? (byte)2 : (byte)0;
+            if (Peer.Send(channel, ref packet)) return true;
             packet.Dispose();
             return false;
         }

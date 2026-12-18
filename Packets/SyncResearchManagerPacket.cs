@@ -49,7 +49,7 @@ namespace Shapez2Multiplayer.Packets
                 return;
             }
             var map = Shapez2Multiplayer.MapModel!;
-            if (buildings != map.BuildingCount || islands != map.IslandCount)
+            if (buildings != ActionSync.ConfirmedBuildings || islands != map.IslandCount)
                 throw new MapDivergenceException($"Host snapshot differs: {buildings} buildings, {islands} islands");
             var researchManager = Shapez2Multiplayer.Research!;
             int levelTarget = ResearchManagerSerializedData.PlayerLevel.Level;

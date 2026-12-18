@@ -62,7 +62,7 @@ namespace Shapez2Multiplayer
                 Shapez2Multiplayer.logger.Info?.Log("Successfully joined lobby: " + lobby.Id);
                 try
                 {
-                    if (lobby.GetData("protocol") != "2")
+                    if (lobby.GetData("protocol") != Networking.PeerLink.Version)
                         throw new InvalidOperationException("Incompatible multiplayer protocol. Install the same fork on all peers.");
                     Lobby = lobby;
                     connectionManager = new ShapezConnectionManager(SteamNetworkingSockets.ConnectRelay<SteamConnectionManager>(lobby.Owner.Id, 0));
@@ -138,7 +138,7 @@ namespace Shapez2Multiplayer
             if (ENet && !(Hosting && socketManager.SocketManagers.Any(s => s is ENetSocketManager)))
             {
                 var server = new Host();
-                server.Create(new Address() { Port = 7777 }, 100, 2);
+                server.Create(new Address() { Port = 7777 }, 100, 3);
                 if (Hosting)
                 {
                     socketManager.AddSocketManager(new ENetSocketManager(server));
@@ -181,7 +181,7 @@ namespace Shapez2Multiplayer
             if (Lobby.HasValue)
             {
                 Lobby.Value.SetData("name", Shapez2Multiplayer.Savegame.Name);
-                Lobby.Value.SetData("protocol", "2");
+                Lobby.Value.SetData("protocol", Networking.PeerLink.Version);
                 Lobby.Value.SetData("gamever", ((int)Savegame.CurrentVersion).ToString());
                 Lobby.Value.SetData("appsourceversion", GameEnvironmentManager.Version);
                 Lobby.Value.SetData("appsourceenvironment", GameEnvironment.BuildConfiguration.ToString());
@@ -253,7 +253,7 @@ namespace Shapez2Multiplayer
                 var address = new Address { Port = 7777 };
                 if (!address.SetIP(addressStr)) throw new ArgumentException("Invalid direct-connect address");
                 client.Create();
-                Peer peer = client.Connect(address, 2);
+                Peer peer = client.Connect(address, 3);
                 connectionManager = new ShapezConnectionManager(new ENetConnectionManager(client, peer));
                 connectionManager.Disconnected += reason => Disconnect(reason);
             }
