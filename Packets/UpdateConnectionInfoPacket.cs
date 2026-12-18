@@ -16,7 +16,7 @@ namespace Shapez2Multiplayer.Packets
         public void Decode(Stream stream)
         {
             using BinaryReader reader = new BinaryReader(stream);
-            var length = Encoding.ReadCount(reader, 13);
+            var length = Encoding.ReadCount(reader, 15);
             for (int i = 0; i < length; i++)
             {
                 UpdateConnections.Add(InfoConnection.Decode(stream));

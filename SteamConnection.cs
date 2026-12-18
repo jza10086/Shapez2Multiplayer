@@ -13,7 +13,7 @@ namespace Shapez2Multiplayer
         public SteamConnection(Connection connection, bool host = false)
         {
             Connection = connection;
-            Link = new PeerLink(Transmit);
+            Link = new PeerLink(Transmit, monitor: true);
             UniversalId = host ? 0 : MultiplayerCore.CurrentUniversalId++;
         }
 

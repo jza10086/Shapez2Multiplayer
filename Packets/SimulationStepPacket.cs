@@ -7,12 +7,17 @@ namespace Shapez2Multiplayer.Packets
     public sealed class SimulationStepPacket : IPacket
     {
         public long TicksElapsed;
+        // Exact simulation time for the occasional step at which all clusters
+        // must finish together. Ordinary updates keep their camera-based LOD.
+        public long Checkpoint = -1;
 
         public void Decode(Stream stream)
         {
             using var reader = new BinaryReader(stream);
             TicksElapsed = reader.ReadInt64();
-            if (TicksElapsed <= 0 || TicksElapsed > Ticks.TicksPerSecond)
+            Checkpoint = reader.ReadInt64();
+            if (Checkpoint < -1 || stream.Position != stream.Length ||
+                TicksElapsed <= 0 || TicksElapsed > Ticks.TicksPerSecond)
                 throw new InvalidDataException("Invalid simulation interval");
         }
 
@@ -20,13 +25,14 @@ namespace Shapez2Multiplayer.Packets
         {
             using var writer = new BinaryWriter(stream);
             writer.Write(TicksElapsed);
+            writer.Write(Checkpoint);
             return true;
         }
 
         public void Handle(IConnection? connection, InfoConnection? routedFrom = null)
         {
             if (connection != null) throw new InvalidDataException("Only a host can advance simulation");
-            MultiplayerCore.connectionManager!.Clock.Add(TicksElapsed);
+            MultiplayerCore.connectionManager!.Clock.Advance(TicksElapsed, Checkpoint);
         }
     }
 }

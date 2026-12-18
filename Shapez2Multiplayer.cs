@@ -207,9 +207,9 @@ namespace Shapez2Multiplayer
             HostButton.name = "HostButton";
             RectTransform HostButtonRectTransform = HostButton.GetComponent<RectTransform>();
             HostButtonRectTransform.anchorMin = new Vector2(0, 0);
-            HostButtonRectTransform.anchorMax = new Vector2(1, 0);
+            HostButtonRectTransform.anchorMax = new Vector2(0.61f, 0);
             HostButtonRectTransform.offsetMin = new Vector2(20, 100);
-            HostButtonRectTransform.offsetMax = new Vector2(-20, 160);
+            HostButtonRectTransform.offsetMax = new Vector2(-6, 160);
             HUDButton InviteButton = UIFactory.AddButton(hudMultiplayerPausePanel.transform, hudMultiplayerPausePanel, secondary: true);
             InviteButton.name = "InviteButton";
             RectTransform InviteButtonRectTransform = InviteButton.GetComponent<RectTransform>();
@@ -229,6 +229,13 @@ namespace Shapez2Multiplayer
             UIFactory.AddDivider(hudScrollContainer.transform, true).name = "Divider Bottom";
             RectTransform UIScrollContainerTransform = hudScrollContainer.GetComponent<RectTransform>();
             UIScrollContainerTransform.offsetMin = new Vector2(0, 180);
+            var network = UIFactory.AddButton(hudMultiplayerPausePanel.transform, hudMultiplayerPausePanel, secondary: true);
+            network.name = "NetworkDisplay";
+            var networkRect = network.GetComponent<RectTransform>();
+            networkRect.anchorMin = new Vector2(0.61f, 0);
+            networkRect.anchorMax = new Vector2(1, 0);
+            networkRect.offsetMin = new Vector2(6, 100);
+            networkRect.offsetMax = new Vector2(-20, 160);
         }
         public static readonly string MultiplayerButtonTranslationId = "menu.multiplayer.title";
         public static readonly IText MultiplayerButtonTranslation = MultiplayerButtonTranslationId.T();
@@ -267,8 +274,15 @@ namespace Shapez2Multiplayer
         public static void BeforeScheduledActions(PlayerActionManager __instance)
         {
             if (!MultiplayerCore.InLobby || __instance != PlayerActions) return;
-            MultiplayerCore.socketManager?.ApplyPending();
-            MultiplayerCore.connectionManager?.ApplyPending();
+            var game = GameSessionOrchestrator!;
+            var host = MultiplayerCore.socketManager;
+            var client = MultiplayerCore.connectionManager;
+            long time = game.Simulator.SimulationTime.Value;
+            host?.Clock.Finished(time);
+            client?.Clock.Finished(time);
+            host?.Factory.FinishStep(host, game, time);
+            host?.ApplyPending();
+            client?.ApplyPending();
         }
 
         [HarmonyPatch(typeof(ResearchPlayerLevelGoalManager), nameof(ResearchPlayerLevelGoalManager.TryLevelUp))]
@@ -372,8 +386,8 @@ namespace Shapez2Multiplayer
             var hudMultiplayerMassSelectionHost = hudMultiplayerMassSelectionsHostGameObject.AddComponent<HUDMultiplayerMassSelectionsHost>();
             ___DependencyContainer.Inject(hudMultiplayerMassSelectionHost);
             ___Parts.Add(hudMultiplayerMassSelectionHost);
-            GameObject hudMultiplayerCursorsGameObject = new GameObject("HUDMultiplayerCursors");
-            hudMultiplayerCursorsGameObject.transform.SetParent(___Root);
+            GameObject hudMultiplayerCursorsGameObject = new GameObject("HUDMultiplayerCursors", typeof(RectTransform));
+            hudMultiplayerCursorsGameObject.transform.SetParent(___Root, false);
             hudMultiplayerCursorsGameObject.transform.SetSiblingIndex(0);
             hudMultiplayerCursorsGameObject.transform.localScale = Vector3.one;
             hudMultiplayerCursorsGameObject.layer = LayerMask.NameToLayer("UI");
@@ -461,6 +475,7 @@ namespace Shapez2Multiplayer
                 var building = Shapez2Multiplayer.MapModel.Buildings.Cast<BuildingModel?>().FirstOrDefault(b => b.HasValue && b.Value.Configuration is ConstantSignalConfiguration constantSignalConfiguration && constantSignalConfiguration == ___config);
                 if (building.HasValue)
                 {
+                    MultiplayerCore.socketManager?.Factory.Prioritize(building.Value.Tile_G);
                     MultiplayerCore.SendToAll(new UpdateBuildingConfigurationPacket(building.Value));
                 }
             }

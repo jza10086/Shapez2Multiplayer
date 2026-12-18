@@ -1,6 +1,7 @@
 ﻿using Core.Dependency;
 using Core.Localization;
 using TMPro;
+using Shapez2Multiplayer.Networking;
 using System.Linq;
 
 namespace Shapez2Multiplayer
@@ -67,7 +68,8 @@ namespace Shapez2Multiplayer
             if (Connection == null || GoToButton == null) return;
             GoToButton.Interactable = FindCursor()?.CurrentState != null;
             NameText.text = Connection.UniversalId == 0 ? "HOST" : Connection.Name;
-            PingText.text = Connection.Ping.ToString();
+            int loss = Connection is InfoConnection info ? info.ProbeLoss : Connection.Link.Metrics.Loss(PeerLink.Now);
+            PingText.text = NetworkSummary.PingLabel(Connection.Ping) + "\n" + NetworkSummary.LossLabel(loss);
         }
 
         public override void OnDispose()

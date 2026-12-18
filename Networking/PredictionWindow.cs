@@ -50,9 +50,14 @@ namespace Shapez2Multiplayer.Networking
         {
             // Bound temporary storage by the prediction window even when the
             // incoming blueprint spans thousands of tiles.
+            return Occupied().Overlaps(tiles);
+        }
+
+        public HashSet<GlobalTileCoordinate> Occupied()
+        {
             var occupied = new HashSet<GlobalTileCoordinate>();
             foreach (var item in pending) occupied.UnionWith(item.edit.Tiles);
-            return occupied.Overlaps(tiles);
+            return occupied;
         }
 
         public void Clear()

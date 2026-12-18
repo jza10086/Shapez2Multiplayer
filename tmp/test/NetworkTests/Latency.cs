@@ -6,35 +6,47 @@ using Shapez2Multiplayer.Networking;
 using Shapez2Multiplayer;
 using Shapez2Multiplayer.Packets;
 using Game.Core.Coordinates;
+using Game.Core.Simulation;
 using Codec = Shapez2Multiplayer.Encoding;
 
 // Run with --latency to exercise actual ENet datagrams through a loopback
 // relay. The grid models reversible placement without starting Unity.
 internal static partial class Program
 {
-    const int Count = 100;
+    static GlobalChunkCoordinate OriginAt(int i) => new GlobalChunkCoordinate(-10 + 3 * (i / 100), 22, 0);
     static void RunLatency(string[] args)
     {
         Check(ENet.Library.Initialize(), "ENet init");
         try
         {
             var def = new BuildingDefinition(new BuildingDefinitionId("belt"), DispatchProxy.Create<IBuildingConnectorData, EmptyGameProxy>());
+            bool soak = args.Contains("--soak");
+            int count = soak ? 1200 : 100;
             var bodies = new List<byte[]>();
-            for (int i = 0; i < Count; i++)
+            for (int i = 0; i < count; i++)
             {
-                var transform = new IslandTileTransform(new IslandTileCoordinate((short)(i % 10), (short)(i / 10), 1), GridRotation.RotateCW);
+                var transform = new IslandTileTransform(new IslandTileCoordinate((short)(i % 10), (short)(i % 100 / 10), 1), GridRotation.RotateCW);
                 var p = new PlaceBuildingPayload(default(IslandId), def, null, transform, null, default, false);
                 using var buf = new MemoryStream();
                 buf.WriteByte(0); // ModifyBuildings
-                Codec.Encode(new ModifyBuildingsPayload(new[] { p }), buf, id => new GlobalChunkCoordinate(-10, 22, 0));
+                Codec.Encode(new ModifyBuildingsPayload(new[] { p }), buf, id => OriginAt(i));
                 buf.WriteByte(0);
                 bodies.Add(buf.ToArray());
             }
+            // Warm shared immutable game lookups before starting the relay threads.
+            _ = PaintAt(0);
+            _ = PaintAt(1);
+            _ = new TestWorld(RuntimeCodec()).Change(1);
             var jobs = new List<Task>();
             int rounds = args.Length > 1 ? int.Parse(args[1]) : 1;
             if (rounds < 1) throw new ArgumentOutOfRangeException(nameof(rounds));
             for (int j = 1; j <= rounds; ++j)
             {
+                if (soak)
+                {
+                    Trial(150, 10, 21557 + j * 1000, def, bodies, 0, jitter: true);
+                    continue;
+                }
                 foreach (int rtt in new[] { 100, 150, 200 })
                     foreach (int perMille in new[] { 0, 5, 10 })
                     {
@@ -55,11 +67,19 @@ internal static partial class Program
         finally { ENet.Library.Deinitialize(); }
     }
 
-    static void Trial(int rtt, int perMille, int seed, BuildingDefinition def, List<byte[]> bodies, int kb, bool upload = false)
+    static void Trial(int rtt, int perMille, int seed, BuildingDefinition def, List<byte[]> bodies, int kb, bool upload = false, bool jitter = false)
     {
-        string tag = $"rtt={rtt}ms perMille={perMille} kb={kb} upload={(upload ? 1 : 0)} seed={seed}";
+        int count = bodies.Count;
+        string tag = $"rtt={rtt}ms jitter={(jitter ? 1 : 0)} perMille={perMille} kb={kb} upload={(upload ? 1 : 0)} seed={seed}";
         uint firstEdit = upload ? 2u : 1u;
         int drops = 0, datagrams = 0, requests = 0, commits = 0, sent = 0, cursor = 0, steps = 0;
+        int sentSteps = 0, sentStates = 0, receivedStates = 0, checkpointBytes = 0;
+        int extras = jitter ? 300 : 100;
+        var source = new TestWorld(RuntimeCodec(), extras);
+        var replica = new TestWorld(RuntimeCodec(), extras, reverse: true);
+        var timeline = new SimulationClock();
+        timeline.Finished(0);
+        long boundary = -1;
         var clock = Stopwatch.StartNew();
         long bulkAt = -1, bulkMs = -1, start = -1;
         var delays = new List<long>();
@@ -67,7 +87,7 @@ internal static partial class Program
         int immediate = 0, peak = 0;
         var submitted = new SubmittedEdits();
         var actions = new List<IPlayerAction>();
-        for (int i = 0; i < Count; ++i)
+        for (int i = 0; i < count; ++i)
         {
             using var buf = new MemoryStream(bodies[i]);
             Check(buf.ReadByte() == 0, "building action tag");
@@ -82,7 +102,7 @@ internal static partial class Program
             return new PredictionWindow.Applied(local, local, changes, delta, new HashSet<GlobalTileCoordinate>());
         }, edit => throw new Exception("unexpected rebase"));
 
-        var when = new long[Count];
+        var when = new long[count];
         var random = new Random(seed);
         try
         {
@@ -104,7 +124,7 @@ internal static partial class Program
             bool connected = false;
             var bulk = new byte[kb * 1024];
             new Random(89).NextBytes(bulk);
-            var transit = new Queue<(long due, IPEndPoint endpoint, byte[] bytes)>();
+            var transit = new SortedDictionary<(long due, int order), (IPEndPoint endpoint, byte[] bytes)>();
             var scratch = new byte[65536];
             long nextFrame = 0, nextCursor = 0, nextStep = 0;
             while (clock.ElapsedMilliseconds < 90000)
@@ -118,11 +138,14 @@ internal static partial class Program
                     if (!fromHost) clientEP = (IPEndPoint)from;
                     datagrams++;
                     if (random.Next(1000) < perMille) { drops++; continue; }
-                    transit.Enqueue((now + rtt / 2, fromHost ? clientEP! : serverEP, scratch.AsSpan(0, n).ToArray()));
+                    int delay = jitter ? random.Next(50, 101) : rtt / 2;
+                    transit.Add((now + delay, datagrams), (fromHost ? clientEP! : serverEP, scratch.AsSpan(0, n).ToArray()));
                 }
-                while (transit.TryPeek(out var tx) && tx.due <= now)
+                while (transit.Count > 0)
                 {
-                    transit.Dequeue();
+                    var (delivery, tx) = transit.First();
+                    if (delivery.due > now) break;
+                    transit.Remove(delivery);
                     relay.SendTo(tx.bytes, tx.endpoint);
                 }
                 if (now < nextFrame) { Thread.Sleep(1); continue; }
@@ -155,7 +178,27 @@ internal static partial class Program
                                 return;
                             }
                             var message = PacketExtensions.Decode(data);
-                            if (message is SimulationStepPacket) { steps++; return; }
+                            if (message is SimulationStepPacket tick)
+                            {
+                                Check(ep == client && boundary < 0, "missing state before next simulation step");
+                                timeline.Advance(tick.TicksElapsed, tick.Checkpoint);
+                                replica.Time += timeline.Take(SimulationConstants.MaxSimulatorIncrement.Value);
+                                timeline.Finished(replica.Time);
+                                remote.Link.Metrics.SimulationTicks = replica.Time;
+                                boundary = tick.Checkpoint;
+                                steps++;
+                                return;
+                            }
+                            if (message is FactoryStatePacket update)
+                            {
+                                Check(ep == client && update.Time == boundary && replica.Time == boundary, "checkpoint crossed a step");
+                                replica.Sync.Apply(update, replica.World, timeline.FinishedAt);
+                                replica.Verify(++receivedStates);
+                                Check(replica.Sync.Repairs == 5 * receivedStates && replica.Sync.Skipped == 0 &&
+                                    replica.Sync.Units == (extras + 5) * receivedStates, "incorrect repair under loss");
+                                boundary = -1;
+                                return;
+                            }
                             var edit = (PlayerActionPacket)message;
                             if (ep == client) submitted.Complete(edit);
                             if (upload && edit.Request == 1)
@@ -181,9 +224,9 @@ internal static partial class Program
                             Check(stream.ReadByte() == 0, "edit tag");
                             var decoded = Codec.DecodeModifyBuildingsPayload(stream, loc =>
                             {
-                                Check(loc.Equals(new GlobalChunkCoordinate(-10, 22, 0)), "island changed"); return default;
+                                Check(loc.Equals(OriginAt(index)), "island changed"); return default;
                             }, id => id.Equals(def.Id) ? def : throw new Exception("definition changed"));
-                            Check(decoded.Place.Count == 1 && decoded.Place[0].Transform_I.Position.Equals(new IslandTileCoordinate((short)(index % 10), (short)(index / 10), 1)) && stream.ReadByte() == 0 && stream.Position == stream.Length, "placement changed");
+                            Check(decoded.Place.Count == 1 && decoded.Place[0].Transform_I.Position.Equals(new IslandTileCoordinate((short)(index % 10), (short)(index % 100 / 10), 1)) && stream.ReadByte() == 0 && stream.Position == stream.Length, "placement changed");
                             if (ep == server)
                             {
                                 requests++;
@@ -215,7 +258,7 @@ internal static partial class Program
                     else if (kb > 0) Check(host.Send(bulk, Packet.PlayerAction), "bulk queue");
                     else bulkMs = 0;
                 }
-                if (start >= 0 && sent < Count)
+                if (start >= 0 && sent < count)
                 {
                     if (now >= start + sent * 50)
                     {
@@ -235,7 +278,19 @@ internal static partial class Program
                     }
                     if (now >= nextStep)
                     {
-                        host!.Send(PacketExtensions.Encode(new SimulationStepPacket { TicksElapsed = 1 })!, Packet.SimulationStep);
+                        long elapsed = Ticks.TicksPerSecond / 30;
+                        source.Time += elapsed;
+                        host!.Link.Metrics.SimulationTicks = source.Time;
+                        // ~1.2 s, scheduled at the same moment as continuous placement.
+                        bool sample = (++sentSteps % 36 == 20) && host.Link.CanCheckpoint;
+                        var tick = new SimulationStepPacket { TicksElapsed = elapsed, Checkpoint = sample ? source.Time : -1 };
+                        Check(host.Send(PacketExtensions.Encode(tick)!, Packet.SimulationStep), "step queue");
+                        if (sample)
+                        {
+                            var packet = PacketExtensions.Encode(source.Change(++sentStates))!;
+                            Check(host.Send(packet, Packet.FactoryState), "checkpoint queue");
+                            checkpointBytes += packet.Length;
+                        }
                         nextStep += 34;
                     }
                 }
@@ -243,12 +298,18 @@ internal static partial class Program
                 host?.Link.Pump(now);
                 if (remote.Link.Failure != null || host?.Link.Failure != null) throw new Exception(remote.Link.Failure ?? host?.Link.Failure);
                 client.Flush(); server.Flush();
-                if (commits == Count && requests == Count && remote.Link.Idle && host!.Link.Idle)
+                if (commits == count && requests == count && remote.Link.Idle && host!.Link.Idle &&
+                    steps == sentSteps && sentStates == receivedStates)
                 {
-                    Check(bulkMs >= 0 && simulatedGrid.Count == Count && !window.Active && window.Delta == 0, "final grid");
-                    Check(immediate == Count, "prediction window exhausted");
+                    Check(bulkMs >= 0 && simulatedGrid.Count == count && !window.Active && window.Delta == 0, "final grid");
+                    Check(immediate == count, "prediction window exhausted");
+                    Check(boundary < 0 && source.Time == replica.Time && (jitter ? receivedStates >= 40 : kb > 0 || receivedStates == 4), "incomplete timeline");
+                    int loss = remote.Link.Metrics.Loss(PeerLink.Now);
+                    Check(loss >= 0 && host.Link.Metrics.Loss(PeerLink.Now) >= 0 &&
+                        remote.Link.Metrics.RemoteTicks > 0 && host.Link.Metrics.RemoteTicks > 0, "missing network telemetry");
+                    Check(!jitter || remote.Link.Metrics.SampleCount == 200, "incomplete probe window");
                     delays.Sort();
-                    Console.WriteLine($"PASS {tag} bulkMs={bulkMs} requests={requests} commits={commits} editMedianMs={delays[49]} editP95Ms={delays[94]} editMaxMs={delays[99]} immediate={immediate} peak={peak} dropped={drops}/{datagrams} cursor={cursor} steps={steps} elapsedMs={now}");
+                    Console.WriteLine($"PASS {tag} bulkMs={bulkMs} requests={requests} commits={commits} editMedianMs={delays[count / 2 - 1]} editP95Ms={delays[count * 95 / 100 - 1]} editMaxMs={delays[^1]} immediate={immediate} peak={peak} dropped={drops}/{datagrams} cursor={cursor} steps={steps} checkpoints={receivedStates} stateBytes={checkpointBytes} repairs={replica.Sync.Repairs} probePermille={loss} samples={remote.Link.Metrics.SampleCount} elapsedMs={now}");
                     return;
                 }
             }

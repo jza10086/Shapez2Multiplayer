@@ -30,6 +30,7 @@ namespace Shapez2Multiplayer
         public Dictionary<uint, OtherPlayerHUDBuildingMassSelection> PlayersBuildingMassSelections = new Dictionary<uint, OtherPlayerHUDBuildingMassSelection>();
         public Dictionary<uint, OtherPlayerHUDIslandMassSelection> PlayersIslandMassSelections = new Dictionary<uint, OtherPlayerHUDIslandMassSelection>();
         public readonly SimulationClock Clock = new SimulationClock();
+        internal readonly FactorySync Factory = new FactorySync();
         public bool FinishedConnecting = false;
         public bool RefreshRequested;
         private volatile bool InSeperateThread;
@@ -143,7 +144,7 @@ namespace Shapez2Multiplayer
             {
                 for (int i = 0; i < 128 && commands.Count > 0; i++)
                 {
-                    if (Clock.Pending > 0 && (PacketExtensions.PacketFromData(commands.Peek()) != Packet.SimulationStep ||
+                    if (Clock.Pending > 0 && (Clock.BoundaryPending || PacketExtensions.PacketFromData(commands.Peek()) != Packet.SimulationStep ||
                         Clock.Pending >= Game.Core.Simulation.SimulationConstants.MaxSimulatorIncrement.Value)) break;
                     byte[] data = commands.Dequeue();
                     pendingBytes -= data.Length;
@@ -230,6 +231,7 @@ namespace Shapez2Multiplayer
                     PollFrames(link);
                     lock (serviceLock)
                     {
+                        link.Metrics.SimulationTicks = Clock.FinishedAt;
                         link.Pump(PeerLink.Now);
                         if (ConnectionManager is ENetConnectionManager enet && enet.Connected) enet.host.Flush();
                     }

@@ -26,7 +26,8 @@ namespace Shapez2Multiplayer.Packets
         UpdateBuildingConfiguration,
         UpdateWaypoint,
         DeleteWaypoint,
-        SimulationStep
+        SimulationStep,
+        FactoryState
     }
     public static class PacketExtensions
     {
@@ -52,6 +53,7 @@ namespace Shapez2Multiplayer.Packets
             packet switch
             {
                 Packet.SimulationStep => typeof(SimulationStepPacket),
+                Packet.FactoryState => typeof(FactoryStatePacket),
                 Packet.Savegame => typeof(SavegamePacket),
                 Packet.PlayerAction => typeof(PlayerActionPacket),
                 Packet.Pause => typeof(PausePacket),
@@ -76,6 +78,7 @@ namespace Shapez2Multiplayer.Packets
             };
         public static Packet GetFromType(Type type)
         {
+            if (type == typeof(FactoryStatePacket)) return Packet.FactoryState;
             if (type == typeof(SimulationStepPacket)) return Packet.SimulationStep;
             if (type == typeof(SavegamePacket)) return Packet.Savegame;
             else if (type == typeof(PlayerActionPacket)) return Packet.PlayerAction;

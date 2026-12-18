@@ -44,6 +44,7 @@ namespace Shapez2Multiplayer.Packets
                 !(building.Configuration is ConstantSignalConfiguration target))
                 throw new StaleEditException($"Signal target changed at {tile}");
             target.Value = configuration.Value;
+            MultiplayerCore.socketManager?.Factory.Prioritize(tile);
         }
     }
 }

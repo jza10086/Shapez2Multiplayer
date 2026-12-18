@@ -15,10 +15,18 @@ namespace Shapez2Multiplayer
         public static HUDMultiplayerPausePanel? instance;
         public static List<HUDPlayerEntry> Entries = new List<HUDPlayerEntry>();
         [Construct]
-        private void Construct(IDependencyResolver DependencyResolver)
+        private void Construct(IDependencyResolver DependencyResolver, ILocalizationResolver localization)
         {
             HostButton = transform.GetChild(1).GetComponent<HUDButton>();
             HostButton.OnClick.AddListener(new UnityAction(ToggleHosting));
+            var network = transform.Find("NetworkDisplay").GetComponent<HUDButton>();
+            void UpdateLabel() => network.Text = new RawText(HUDNetworkPanel.ButtonText(localization.Culture.TwoLetterISOLanguageName == "zh"));
+            UpdateLabel();
+            network.OnClick.AddListener(() =>
+            {
+                HUDNetworkPanel.Cycle();
+                UpdateLabel();
+            });
             InviteButton = transform.GetChild(2).GetComponent<HUDButton>();
             InviteButton.Text = "multiplayer.invite".T();
             InviteButton.OnClick.AddListener(InviteFriends);
@@ -76,8 +84,12 @@ namespace Shapez2Multiplayer
             RectTransform PingTextRect = PingText.GetComponent<RectTransform>();
             PingTextRect.anchorMin = new Vector2(0.4f, 0);
             PingTextRect.anchorMax = new Vector2(0.56f, 1);
-            PingTextRect.offsetMin = new Vector2(2, 20);
-            PingTextRect.offsetMax = new Vector2(-2, -20);
+            PingTextRect.offsetMin = new Vector2(1, 5);
+            PingTextRect.offsetMax = new Vector2(-1, -5);
+            PingText.alignment = TextAlignmentOptions.Center;
+            PingText.enableAutoSizing = true;
+            PingText.fontSizeMin = 11;
+            PingText.fontSizeMax = 18;
             playerEntry.PingText = PingText;
 
             HUDButton AddAction(string name, float left, float right)

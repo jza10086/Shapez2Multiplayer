@@ -32,7 +32,7 @@ internal static partial class Program
         };
         try
         {
-            if (args.Contains("--latency")) { RunLatency(args); return; }
+            if (args.Contains("--latency") || args.Contains("--soak")) { RunLatency(args); return; }
             TestFrames();
             TestFanout();
             SplitLanes();
@@ -44,6 +44,7 @@ internal static partial class Program
             Placements();
             VerifyGameContracts();
             EditHistory();
+            RuntimeTests();
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
     }
@@ -191,6 +192,8 @@ internal static partial class Program
         var large = new byte[512 * 1024];
         new Random(71).NextBytes(large);
         a.EnqueuePacket(large, Packet.PlayerAction);
+        Check(!a.CanCheckpoint && !a.EnqueuePacket(new byte[] { 0, (byte)Packet.FactoryState }, Packet.FactoryState) &&
+            a.Failure == null, "congested checkpoint should not reserve a sequence");
         a.Pump(1);
         Check(wire.All(PeerLink.IsBulk), "large action sent on input lane");
         // Simulate a delayed bulk channel. The independent small edit is sent
@@ -373,6 +376,10 @@ internal static partial class Program
     {
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
+            if (method?.Name == "get_Colors") return Paints;
+            if (method?.Name == "get_Tiles") return new TileVector[] { default };
+            if (method?.Name == "get_TileBounds") return default(LocalTileBounds);
+            if (method?.Name == "BuildingConnectorsOfType") return Array.CreateInstance(method.GetGenericArguments()[0], 0);
             if (method?.Name == "TryGetBuilding") { args![1] = default(BuildingModel); return false; }
             throw new InvalidOperationException("Unexpected lookup " + method);
         }
@@ -459,6 +466,10 @@ internal static partial class Program
         Verify(typeof(PlayerActionManager), "Undo");
         Verify(typeof(PlayerActionManager), "Redo");
         Verify(typeof(ResearchPlayerLevelGoalManager), "TryLevelUp", "goalId");
+        Verify(typeof(Simulator), "SynchronousUpdate", "strategy");
+        Verify(typeof(Simulator), "SynchronousUpdate", "deltaTicks");
+        Verify(typeof(Simulator), "StartAsynchronousUpdate", "deltaTicks");
+        Verify(typeof(Simulator), "StartAsynchronousUpdate", "strategy");
         Verify(typeof(GameSessionOrchestrator), "StartLogicUpdate", "deltaTicks");
         Verify(typeof(GameSessionOrchestrator), "StartPredictionUpdate", "deltaTicks");
         Verify(typeof(SimulationSpeedManager), "PerformTick", "dt");
@@ -494,6 +505,10 @@ internal static partial class Program
     static void GameCodecs()
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "manifest.json")));
+        string version = typeof(PeerLink).Assembly.GetName().Version!.ToString(3);
+        Check(manifest.RootElement.GetProperty("Version").GetString() == version &&
+            manifest.RootElement.GetProperty("Description").GetString()!.Contains("protocol " + PeerLink.Version),
+            "package assembly, manifest and transport versions differ");
         var range = SemVersionRange.Parse(manifest.RootElement.GetProperty("GameVersionSupportRange").GetString()!, SemVersionRangeOptions.Loose);
         Check(range.Contains(SemVersion.Parse("1.3.0-rc1")) && range.Contains(SemVersion.Parse("1.3.0")) &&
             !range.Contains(SemVersion.Parse("1.2.0")), "game range");

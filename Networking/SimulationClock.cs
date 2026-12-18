@@ -1,4 +1,7 @@
 using Game.Core.Simulation;
+using Game.Core.Map.Simulation.Clustering;
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using Shapez2Multiplayer.Packets;
 using System;
@@ -8,17 +11,63 @@ namespace Shapez2Multiplayer.Networking
     public sealed class SimulationClock
     {
         public long Pending { get; private set; }
+        public long FinishedAt { get; private set; } = -1;
+        public bool BoundaryPending { get; private set; }
+        private bool alignStep;
         private Ticks step;
+        private static readonly ISimulationUpdateStrategy alignClusters = new ProcessingPrepareSaveStrategy();
+
+        public void Finished(long ticks)
+        {
+            FinishedAt = ticks;
+            alignStep = false;
+        }
+
+        public void Advance(long ticks, long checkpoint)
+        {
+            if (BoundaryPending) throw new InvalidOperationException("Simulation step crossed a checkpoint");
+            Add(ticks);
+            if (checkpoint < 0) return;
+            // Small differences can arise on the frame that a join completes.
+            // Never rewind a live factory or jump arbitrarily far forward.
+            if (FinishedAt < 0 || Math.Abs(checkpoint - FinishedAt - Pending) > Ticks.TicksPerSecond)
+                throw new MapDivergenceException("Factory clocks differ by more than a second");
+            Pending = Math.Max(0, checkpoint - FinishedAt);
+            BoundaryPending = Pending > 0;
+        }
+
         public void Add(long delta) => Pending = checked(Pending + delta);
 
         public long Take(long maximum)
         {
             long delta = Math.Min(Pending, maximum);
             Pending -= delta;
+            alignStep = BoundaryPending && Pending == 0;
+            if (alignStep) BoundaryPending = false;
             return delta;
         }
 
-        // GameSessionOrchestrator finalizes simulation jobs before executing actions.
+        // Both normal and parallel updates use the game's own prepare-save
+        // scheduling policy for one frame. It updates distant clusters to the
+        // same end time without invoking a save or advancing extra ticks.
+        [HarmonyPatch]
+        private static class AlignmentPatch
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.Method(typeof(Simulator), nameof(Simulator.SynchronousUpdate));
+                yield return AccessTools.Method(typeof(Simulator), nameof(Simulator.StartAsynchronousUpdate));
+            }
+
+            private static void Prefix(Simulator __instance, Ticks deltaTicks, ref ISimulationUpdateStrategy strategy)
+            {
+                var clock = MultiplayerCore.connectionManager?.Clock ?? MultiplayerCore.socketManager?.Clock;
+                if (clock == null || !clock.alignStep || deltaTicks.Value <= 0 ||
+                    __instance != Shapez2Multiplayer.GameSessionOrchestrator?.Simulator) return;
+                strategy = alignClusters;
+            }
+        }
+
         // Consume time after this frame's commits and use one delta for all three clocks.
         [HarmonyPatch(typeof(SimulationSpeedManager), nameof(SimulationSpeedManager.PerformTick))]
         private static class SpeedPatch
@@ -26,7 +75,13 @@ namespace Shapez2Multiplayer.Networking
             static void Prefix(SimulationSpeedManager __instance, ref Ticks dt)
             {
                 var client = MultiplayerCore.connectionManager;
-                if (client == null || !client.FinishedConnecting || __instance != Shapez2Multiplayer.SimulationSpeed) return;
+                if (!MultiplayerCore.InLobby || __instance != Shapez2Multiplayer.SimulationSpeed) return;
+                if (client == null)
+                {
+                    if (MultiplayerCore.socketManager?.Connecting.Count > 0) dt = Ticks.Zero;
+                    return;
+                }
+                if (!client.FinishedConnecting) { dt = Ticks.Zero; return; }
                 var clock = client.Clock;
                 clock.step = new Ticks(clock.Take(SimulationConstants.MaxSimulatorIncrement.Value));
                 dt = clock.step;
@@ -42,13 +97,21 @@ namespace Shapez2Multiplayer.Networking
                 var client = MultiplayerCore.connectionManager;
                 if (client != null)
                 {
-                    if (client.FinishedConnecting) deltaTicks = client.Clock.step;
+                    deltaTicks = client.FinishedConnecting ? client.Clock.step : Ticks.Zero;
                     return;
                 }
                 var host = MultiplayerCore.socketManager;
-                if (host == null || host.Connecting.Count != 0 || host.Connected.Count == 0 || deltaTicks.Value <= 0) return;
+                if (host == null) return;
+                if (host.Connecting.Count != 0) { deltaTicks = Ticks.Zero; return; }
+                if (deltaTicks.Value <= 0 || host.Connected.Count == 0) return;
                 host.Clock.Add(deltaTicks.Value);
-                if (host.Clock.Pending >= Ticks.TicksPerSecond / 30) host.FlushTime();
+                long end = __instance.Simulator.SimulationTime.Value + deltaTicks.Value;
+                if (host.Factory.BeginStep(host, end, PeerLink.Now))
+                {
+                    host.FlushTime(end);
+                    host.Clock.alignStep = true;
+                }
+                else if (host.Clock.Pending >= Ticks.TicksPerSecond / 30) host.FlushTime();
             }
         }
 
@@ -58,8 +121,9 @@ namespace Shapez2Multiplayer.Networking
             static void Prefix(GameSessionOrchestrator __instance, ref Ticks deltaTicks)
             {
                 var client = MultiplayerCore.connectionManager;
-                if (client != null && client.FinishedConnecting && __instance == Shapez2Multiplayer.GameSessionOrchestrator)
-                    deltaTicks = client.Clock.step;
+                if (!MultiplayerCore.InLobby || __instance != Shapez2Multiplayer.GameSessionOrchestrator) return;
+                if (client != null) deltaTicks = client.FinishedConnecting ? client.Clock.step : Ticks.Zero;
+                else if (MultiplayerCore.socketManager?.Connecting.Count > 0) deltaTicks = Ticks.Zero;
             }
         }
     }

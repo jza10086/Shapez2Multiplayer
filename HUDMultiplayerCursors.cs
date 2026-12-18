@@ -1,4 +1,5 @@
 ﻿using Core.Dependency;
+using Core.Localization;
 using Shapez2UILib;
 using System.Collections.Generic;
 using UnityEngine;
@@ -13,11 +14,18 @@ namespace Shapez2Multiplayer
         public RectTransform RectTransform { get; private set; }
         public Canvas Canvas { get; private set; }
         public override bool NeedsGraphicsRaycaster => false;
+        private HUDNetworkPanel networkPanel = null!;
         [Construct]
-        private void Construct()
+        private void Construct(ILocalizationResolver localization)
         {
+            networkPanel = new HUDNetworkPanel(transform, localization);
             Instance = this;
             RectTransform = GetComponent<RectTransform>();
+            // A nested canvas created at runtime can start at the default
+            // 100 x 100 size. Use the same screen bounds as the HUD.
+            RectTransform.anchorMin = Vector2.zero;
+            RectTransform.anchorMax = Vector2.one;
+            RectTransform.offsetMin = RectTransform.offsetMax = Vector2.zero;
             Canvas = GetComponent<Canvas>();
         }
         public void AddCursor(IConnection connection)
@@ -94,6 +102,7 @@ namespace Shapez2Multiplayer
         }
         public override void OnUpdate(InputDownstreamContext context)
         {
+            networkPanel.Update();
             HostCursor?.DoUpdate(context);
             foreach (var cursor in Cursors) cursor.DoUpdate(context);
         }

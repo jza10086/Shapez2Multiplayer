@@ -11,6 +11,7 @@
     <Reference Include="$(ModDir)/K4os.Compression.LZ4.dll" />
     <Reference Include="$(ModDir)/ENet-CSharp.dll" />
     <None Include="$(ModDir)/enet.dll;$(ModDir)/libenet.so;$(ModDir)/libenet.dylib;$(ModDir)/manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <Reference Include="$(SPZ2_PATH)/Game.Content.dll;$(SPZ2_PATH)/Game.Content.Features.dll;$(SPZ2_PATH)/Game.Core.Serialization.dll;$(SPZ2_PATH)/Game.Core.Simulation.dll;$(SPZ2_PATH)/UnityEngine.CoreModule.dll;$(SPZ2_PATH)/Unity.Mathematics.dll;$(SPZ2_PATH)/Unity.Core.dll" Private="false" />
     <Reference Include="$(SPZ2_PATH)/SPZGameAssembly.dll;$(SPZ2_PATH)/Semver.dll;$(SPZ2_PATH)/Game.Core.Blueprint.dll;$(SPZ2_PATH)/Game.Core.Coordinates.dll;$(SPZ2_PATH)/Game.Core.Map.Model.dll;$(SPZ2_PATH)/Game.Core.Map.Layout.dll;$(SPZ2_PATH)/Game.Core.Map.dll;$(SPZ2_PATH)/Game.Core.Map.Simulation.dll;$(SPZ2_PATH)/Game.Core.Map.Layout.Model.dll;$(SPZ2_PATH)/Game.Orchestration.dll;$(SPZ2_PATH)/Game.Core.dll;$(SPZ2_PATH)/Core.dll" Private="false" />
   </ItemGroup>
 </Project>

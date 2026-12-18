@@ -12,19 +12,23 @@ namespace Shapez2Multiplayer.Networking
     public sealed class PeerLink
     {
         public static long Now => System.Diagnostics.Stopwatch.GetTimestamp() * 1000 / System.Diagnostics.Stopwatch.Frequency;
-        public const string Version = "3";
+        public const string Version = "4";
         public const int Block = 32 * 1024;
         public const int BulkBlock = 4096;
         public const int Header = 25;
         public const int MaxFrame = Block + Header;
         public const int MaxMessage = 256 * 1024 * 1024;
-        private const uint Protocol = 0x035A5053; // SPZ, protocol 3
-        private const byte Hello = 0, Data = 1, Receipt = 2, Cursor = 3, Bulk = 4, BulkReceipt = 5, Repeat = 6;
+        private const uint Protocol = 0x045A5053; // SPZ, protocol 4
+        private const byte Hello = 0, Data = 1, Receipt = 2, Cursor = 3, Bulk = 4, BulkReceipt = 5, Repeat = 6, Probe = 7;
         private const int Window = 32;
         private const int Budget = 8;
         private const int TimeoutMs = 60000;
 
         private readonly Func<byte[], bool, bool> send;
+        internal readonly LinkMetrics Metrics = new LinkMetrics();
+        private readonly bool monitor;
+        private long nextProbe;
+        private uint probeSequence;
         private readonly bool repeatSmallCommands;
         private readonly List<Message> repeats = new List<Message>();
         private readonly Dictionary<uint, byte[]> early = new Dictionary<uint, byte[]>();
@@ -41,8 +45,13 @@ namespace Shapez2Multiplayer.Networking
         public bool Ready { get; private set; }
         public string? Failure { get; private set; }
         public bool Idle => commands.Idle && bulk.Idle && waiting.Count == 0 && early.Count == 0;
+        // Snapshots are optional until an order number is assigned. Skip
+        // congested peers rather than building up a history of obsolete states.
+        internal bool CanCheckpoint => Ready && Failure == null && bulk.Queue.Count == 0 &&
+            bulk.Sent - bulk.Confirmed < Window / 2 && queued < Block && commands.Sent - commands.Confirmed < Window;
         public int ReceivedBytes => commands.Written;
         public int TotalBytes => commands.Partial?.Length ?? 0;
+        internal static bool IsProbe(byte[] frame) => frame[4] == Probe;
         public static bool IsBulk(byte[] frame) => frame[4] == Bulk || frame[4] == BulkReceipt;
 
         private sealed class Lane
@@ -83,9 +92,15 @@ namespace Shapez2Multiplayer.Networking
             }
         }
 
-        public PeerLink(Func<byte[], bool, bool> sendFrame, bool repeatSmallCommands = false)
+        public PeerLink(Func<byte[], bool, bool> sendFrame, bool repeatSmallCommands = false, bool monitor = false)
         {
-            send = sendFrame;
+            this.monitor = monitor;
+            send = (frame, reliable) =>
+            {
+                if (!sendFrame(frame, reliable)) return false;
+                Metrics.Sent(frame.Length);
+                return true;
+            };
             this.repeatSmallCommands = repeatSmallCommands;
         }
 
@@ -111,6 +126,7 @@ namespace Shapez2Multiplayer.Networking
                 previews[key] = bytes;
                 return true;
             }
+            if (type == Packet.FactoryState) return CanCheckpoint && Queue(bytes, bulk);
             return Queue(bytes, type == Packet.PlayerAction && bytes.Length > PredictionWindow.MaxBody ? bulk : commands);
         }
 
@@ -173,6 +189,14 @@ namespace Shapez2Multiplayer.Networking
             {
                 Fail("Missing ordered command");
                 return;
+            }
+            Metrics.UpdateRates(now);
+            if (monitor && now >= nextProbe)
+            {
+                nextProbe = now + LinkMetrics.Interval;
+                var probe = Frame(Probe, probeSequence + 1, order: unchecked((uint)now));
+                BinaryPrimitives.WriteInt64LittleEndian(probe.AsSpan(9), Metrics.SimulationTicks);
+                if (send(probe, false)) probeSequence++;
             }
             // Send once in the next update, so the two copies are in different
             // UDP datagrams. A loss of the repeat needs no recovery.
@@ -241,12 +265,20 @@ namespace Shapez2Multiplayer.Networking
             transient = false;
             if (frame.Length < Header || frame.Length > MaxFrame || BinaryPrimitives.ReadUInt32LittleEndian(frame) != Protocol)
                 throw new InvalidDataException("Incompatible multiplayer protocol, install the same fork on all peers");
+            Metrics.Received(frame.Length);
             byte kind = frame[4];
             uint seq = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(5));
             int n = frame.Length - Header;
             if (kind == Hello && !Ready && seq == 0 && n == 0)
             {
                 Ready = true;
+                return null;
+            }
+            if (kind == Probe)
+            {
+                if (n != 0) throw new InvalidDataException("Invalid network probe");
+                if (Ready && monitor) Metrics.Observe(seq, BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(21)),
+                    Now, BinaryPrimitives.ReadInt64LittleEndian(frame.AsSpan(9)));
                 return null;
             }
             if (kind == Cursor)

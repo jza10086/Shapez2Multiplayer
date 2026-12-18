@@ -113,6 +113,9 @@ namespace Shapez2Multiplayer
 
         public static void ApplyConfiguration(Action change) => predictions.Reconcile(null, change);
         public static bool HasPending => completed != requested;
+        internal static HashSet<GlobalTileCoordinate> PredictedTiles() => predictions.Occupied();
+        internal static uint PendingEdits => requested - completed;
+        internal static int Reconciliations { get; private set; }
         private static PlayerActionManager Manager => Shapez2Multiplayer.PlayerActions!;
 
         public static void Reset()
@@ -121,6 +124,7 @@ namespace Shapez2Multiplayer
             predictions.Clear();
             submitted.Clear();
             requested = completed = 0;
+            Reconciliations = 0;
             replaying = false;
         }
 
@@ -196,6 +200,16 @@ namespace Shapez2Multiplayer
                     foreach (var preview in previews.Values) preview.RemoveDeleted(deleted);
             }
 
+            if (host != null && action is ActionModifyBuildings edit)
+            {
+                var map = Shapez2Multiplayer.MapModel!;
+                foreach (var payload in edit.Data.Place.Take(32))
+                    if (map.TryGetIsland(payload.IslandId, out var island))
+                        host.Factory.Prioritize(payload.Transform_I.ToGlobal(island).Position);
+                foreach (var payload in edit.Data.Delete.Take(32))
+                    if (map.TryGetBuilding(payload.BuildingId, out var removed))
+                        host.Factory.Prioritize(removed.Tile_G);
+            }
             if (action is ActionModifyBuildings buildings && buildings.Data.Delete.Count > 0)
             {
                 var ids = buildings.Data.Delete.Select(d => d.BuildingId).ToHashSet();
@@ -409,6 +423,7 @@ namespace Shapez2Multiplayer
             }
 
             if (TryIndependent(commit, mine)) return;
+            if (predictions.Active) Reconciliations++;
             predictions.Reconcile(mine ? (uint?)commit.Request : null, () =>
             {
                 if (commit.Kind == EditKind.Rejected)

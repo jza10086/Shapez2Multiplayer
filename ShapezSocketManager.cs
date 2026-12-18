@@ -22,9 +22,10 @@ namespace Shapez2Multiplayer
         private readonly Dictionary<uint, long> loadingSince = new Dictionary<uint, long>();
         public bool ResearchDirty = true;
         public readonly SimulationClock Clock = new SimulationClock();
-        public void FlushTime()
+        internal readonly FactorySync Factory = new FactorySync();
+        public void FlushTime(long checkpoint = -1)
         {
-            if (Clock.Pending > 0) SendToAll(new SimulationStepPacket { TicksElapsed = Clock.Take(long.MaxValue) });
+            if (Clock.Pending > 0) SendToAll(new SimulationStepPacket { TicksElapsed = Clock.Take(long.MaxValue), Checkpoint = checkpoint });
         }
 
         public void FlushResearch()
@@ -132,6 +133,7 @@ namespace Shapez2Multiplayer
                     else if (PeerLink.Now - started > 180000) peer.Link.Fail("Snapshot load timed out");
                 }
                 else loadingSince.Remove(peer.UniversalId);
+                peer.Link.Metrics.SimulationTicks = Clock.FinishedAt;
                 try { peer.Link.Pump(PeerLink.Now); }
                 catch (Exception ex) { peer.Link.Fail(ex.ToString()); }
                 if (peer.Link.Failure == null) continue;

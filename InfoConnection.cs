@@ -15,12 +15,14 @@ namespace Shapez2Multiplayer
             UniversalId = connection.UniversalId;
             Name = connection.Name;
             Ping = connection.Ping;
+            ProbeLoss = connection is InfoConnection info ? info.ProbeLoss : connection.Link.Metrics.Loss(Networking.PeerLink.Now);
         }
 
         public uint Id { get; private set; }
         public uint UniversalId { get; private set; }
         public string? Name { get; private set; }
         public int Ping { get; private set; }
+        public int ProbeLoss { get; private set; } = -1;
 
         public Networking.PeerLink Link => throw new System.InvalidOperationException("This is a roster entry");
         public void Close()
@@ -40,37 +42,23 @@ namespace Shapez2Multiplayer
             writer.Write(Name != null);
             if (Name != null) writer.Write(Name);
             writer.Write(Ping);
+            writer.Write((short)ProbeLoss);
         }
         public static InfoConnection Decode(Stream stream)
         {
-            using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, true);
-            InfoConnection connection = new InfoConnection();
-            connection.Id = reader.ReadUInt32();
-            connection.UniversalId = reader.ReadUInt32();
-            if (reader.ReadBoolean())
-            {
-                connection.Name = reader.ReadString();
-            }
-            else
-            {
-                connection.Name = null;
-            }
-            connection.Ping = reader.ReadInt32();
+            var connection = new InfoConnection();
+            connection.Update(stream);
             return connection;
         }
         public void Update(Stream stream)
         {
-            using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, true);
+            using var reader = new BinaryReader(stream, UTF8Encoding.UTF8, true);
             Id = reader.ReadUInt32();
             UniversalId = reader.ReadUInt32();
-            if (reader.ReadBoolean())
-            {
-                Name = reader.ReadString();
-            } else
-            {
-                Name = null;
-            }
+            Name = reader.ReadBoolean() ? reader.ReadString() : null;
             Ping = reader.ReadInt32();
+            ProbeLoss = reader.ReadInt16();
+            if (ProbeLoss < -1 || ProbeLoss > 1000) throw new InvalidDataException("Invalid probe loss");
         }
         public void Update(InfoConnection infoConnection)
         {
@@ -78,6 +66,7 @@ namespace Shapez2Multiplayer
             UniversalId = infoConnection.UniversalId;
             Name = infoConnection.Name;
             Ping = infoConnection.Ping;
+            ProbeLoss = infoConnection.ProbeLoss;
         }
 
         public bool Equals(IConnection? other)

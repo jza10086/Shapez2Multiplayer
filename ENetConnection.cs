@@ -13,7 +13,7 @@ namespace Shapez2Multiplayer
         public ENetConnection(Peer peer, bool host = false)
         {
             Peer = peer;
-            Link = new PeerLink(Transmit, repeatSmallCommands: true);
+            Link = new PeerLink(Transmit, repeatSmallCommands: true, monitor: true);
             UniversalId = host ? 0 : MultiplayerCore.CurrentUniversalId++;
         }
 
@@ -33,8 +33,11 @@ namespace Shapez2Multiplayer
         private bool Transmit(byte[] frame, bool reliable)
         {
             var packet = new ENet.Packet();
-            packet.Create(frame, reliable ? PacketFlags.Reliable : PacketFlags.None);
-            // Channel 0 carries input and commits, 1 cursors and one-shot repeats, 2 blueprints and selection previews.
+            // A newer cursor should not cause ENet to discard a reordered probe.
+            // LinkMetrics handles its own rolling window and late sequences.
+            packet.Create(frame, reliable ? PacketFlags.Reliable :
+                PeerLink.IsProbe(frame) ? PacketFlags.Unsequenced : PacketFlags.None);
+            // Channel 0 carries input and commits, 1 probes, cursors and repeats, 2 blueprints and selection previews.
             byte channel = !reliable ? (byte)1 : PeerLink.IsBulk(frame) ? (byte)2 : (byte)0;
             if (Peer.Send(channel, ref packet)) return true;
             packet.Dispose();
