@@ -1,2 +1,2 @@
 @echo off
-call "%~dp0Start-LocalPair.cmd" -Manual
+call "%~dp0Start-LocalPair.cmd" -Manual %*
