@@ -1,5 +1,6 @@
 ﻿using Core.Dependency;
 using Core.Localization;
+using Shapez2Multiplayer.Networking;
 using Shapez2UILib;
 using Steamworks;
 using System.Collections.Generic;
@@ -19,8 +20,18 @@ namespace Shapez2Multiplayer
         {
             HostButton = transform.GetChild(1).GetComponent<HUDButton>();
             HostButton.OnClick.AddListener(new UnityAction(ToggleHosting));
+            bool chinese = localization.Culture.TwoLetterISOLanguageName == "zh";
+            var preference = transform.Find("NetworkMode").GetComponent<HUDButton>();
+            void UpdateMode() => preference.Text = new RawText((chinese ? "传输模式  " : "Network mode  ") +
+                NetworkPreference.Name(NetworkPreference.PreferStable, chinese));
+            UpdateMode();
+            preference.OnClick.AddListener(() =>
+            {
+                NetworkPreference.PreferStable = !NetworkPreference.PreferStable;
+                UpdateMode();
+            });
             var network = transform.Find("NetworkDisplay").GetComponent<HUDButton>();
-            void UpdateLabel() => network.Text = new RawText(HUDNetworkPanel.ButtonText(localization.Culture.TwoLetterISOLanguageName == "zh"));
+            void UpdateLabel() => network.Text = new RawText(HUDNetworkPanel.ButtonText(chinese));
             UpdateLabel();
             network.OnClick.AddListener(() =>
             {
@@ -139,7 +150,7 @@ namespace Shapez2Multiplayer
         {
             HostButton.Interactable = !MultiplayerCore.InLobby || MultiplayerCore.Hosting || MultiplayerCore.CanRefresh;
             HostButton.Text = MultiplayerCore.Client ? "multiplayer.resync".T() : MultiplayerCore.Hosting ? "multiplayer.stophosting".T() : "multiplayer.host".T();
-            InviteButton.Interactable = MultiplayerCore.Hosting;
+            InviteButton.Interactable = MultiplayerCore.Lobby.HasValue;
         }
         public void ToggleHosting()
         {

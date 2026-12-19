@@ -21,6 +21,24 @@ namespace Shapez2Multiplayer
         public static bool Hosting => socketManager != null;
         public static bool Client => connectionManager != null;
         public static uint CurrentUniversalId = 1;
+        internal static readonly bool LoopbackOnly = Environment.GetCommandLineArgs()
+            .Contains("--mp-loopback", StringComparer.OrdinalIgnoreCase);
+        private static ushort DirectPort()
+        {
+            const string arg = "--mp-loopback-port=";
+            if (LoopbackOnly)
+            {
+                var value = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith(arg, StringComparison.OrdinalIgnoreCase));
+                if (value != null)
+                {
+                    if (ushort.TryParse(value.Substring(arg.Length), out ushort port) && port >= 1024) return port;
+                    throw new ArgumentException("Local multiplayer port must be between 1024 and 65535");
+                }
+            }
+            return 7777;
+        }
+
+        internal static bool SteamAvailable => !LoopbackOnly && !GameEnvironment.IsStoreSdkDisabled && SteamClient.IsValid;
         private static string? directHost;
         private static long retryAfter;
         public static bool CanRefresh => connectionManager?.FinishedConnecting == true &&
@@ -31,17 +49,19 @@ namespace Shapez2Multiplayer
         //public static ServiceDiscovery? serviceDiscovery;
         public static void Initialize()
         {
+            if (!ENet.Library.Initialize()) throw new InvalidOperationException("Failed to initialize ENet");
+            if (LoopbackOnly) Application.runInBackground = true;
+            if (!SteamAvailable) return;
             SteamFriends.OnGameLobbyJoinRequested += async (lobby, friend) =>
             {
                 Shapez2Multiplayer.logger.Info?.Log("Received lobby join request from friend: " + friend + " for lobby: " + lobby.Id);
                 await JoinLobby(lobby);
             };
-            ENet.Library.Initialize();
             SteamNetworkingUtils.SendBufferSize = 4 * 1024 * 1024;
         }
         public static async Task JoinLobby(Lobby lobby)
         {
-            if (!CanJoin())
+            if (!SteamAvailable || !CanJoin())
             {
                 Shapez2Multiplayer.logger.Info?.Log("Cannot join lobby in this state");
                 return;
@@ -107,6 +127,8 @@ namespace Shapez2Multiplayer
             {
                 return;
             }
+            steam &= SteamAvailable;
+            if (!steam && !ENet) throw new InvalidOperationException("No multiplayer transport is available");
             if (steam && !(Hosting && socketManager.SocketManagers.Any(s => s is SteamSocketManager)))
             {
                 if (Hosting)
@@ -138,7 +160,18 @@ namespace Shapez2Multiplayer
             if (ENet && !(Hosting && socketManager.SocketManagers.Any(s => s is ENetSocketManager)))
             {
                 var server = new Host();
-                server.Create(new Address() { Port = 7777 }, 100, 3);
+                try
+                {
+                    var bind = new Address { Port = DirectPort() };
+                    if (LoopbackOnly && !bind.SetIP("127.0.0.1"))
+                        throw new InvalidOperationException("Cannot bind ENet to loopback");
+                    server.Create(bind, 100, 3);
+                }
+                catch
+                {
+                    server.Dispose();
+                    throw;
+                }
                 if (Hosting)
                 {
                     socketManager.AddSocketManager(new ENetSocketManager(server));
@@ -148,7 +181,7 @@ namespace Shapez2Multiplayer
                     Shapez2Multiplayer.SimulationSpeed.Speed = 1f;
                     socketManager = new ShapezSocketManager(new ENetSocketManager(server));
                 }
-                Shapez2Multiplayer.logger.Info?.Log("Started ENet server on port 7777");
+                Shapez2Multiplayer.logger.Info?.Log($"Started ENet server on port {DirectPort()}");
                 //serviceDiscovery = new ServiceDiscovery();
             }
             try
@@ -242,6 +275,7 @@ namespace Shapez2Multiplayer
         public static Task DirectConnect(string addressStr)
         {
             if (!CanJoin()) return Task.CompletedTask;
+            if (LoopbackOnly) addressStr = "127.0.0.1";
             directHost = addressStr;
             sessionGeneration++;
             ConnectingDialog = Shapez2Multiplayer.MainMenuOrchestratorDialogStack.Show<HUDDialogSimpleInfo>(Globals.Resources.UIDialogSimpleInfoPrefab);
@@ -250,7 +284,7 @@ namespace Shapez2Multiplayer
             var client = new Host();
             try
             {
-                var address = new Address { Port = 7777 };
+                var address = new Address { Port = DirectPort() };
                 if (!address.SetIP(addressStr)) throw new ArgumentException("Invalid direct-connect address");
                 client.Create();
                 Peer peer = client.Connect(address, 3);
@@ -385,6 +419,7 @@ namespace Shapez2Multiplayer
         {
             try
             {
+                if (!SteamAvailable) return Array.Empty<Lobby>();
                 //return await SteamMatchmaking.LobbyList.RequestAsync() ?? new Steamworks.Data.Lobby[0];
                 return SteamFriends.GetFriends().Where(friend => friend.IsPlayingThisGame).Where(friend => friend.GameInfo?.Lobby.HasValue ?? false).Select(friend => friend.GameInfo.Value.Lobby.Value).ToArray();
             } catch (Exception ex)

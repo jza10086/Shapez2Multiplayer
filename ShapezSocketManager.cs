@@ -307,7 +307,6 @@ namespace Shapez2Multiplayer
                     if (sm.Valid) sm.Update();
                 }
             }
-            PumpLinks();
             if (Connecting.Count > 0 || Connected.Count == 0) return;
             PingUpdateTimer += Time.unscaledDeltaTime;
             if (PingUpdateTimer >= PING_UPDATE_TIME)

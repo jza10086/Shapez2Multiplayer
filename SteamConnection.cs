@@ -33,7 +33,10 @@ namespace Shapez2Multiplayer
 
         private bool Transmit(byte[] frame, bool reliable)
         {
-            var result = Connection.SendMessage(frame, reliable ? SendType.Reliable : SendType.Unreliable);
+            var flags = reliable ? SendType.Reliable : SendType.Unreliable;
+            if (reliable && !Link.Stable && !PeerLink.IsBulk(frame) && frame.Length <= 1100)
+                flags |= SendType.NoNagle;
+            var result = Connection.SendMessage(frame, flags);
             if (result == Steamworks.Result.OK) return true;
             if (result != Steamworks.Result.LimitExceeded && reliable) Link.Fail($"Steam send failed: {result}");
             return false;

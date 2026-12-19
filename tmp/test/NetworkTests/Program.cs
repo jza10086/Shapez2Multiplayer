@@ -37,6 +37,7 @@ internal static partial class Program
             TestFanout();
             SplitLanes();
             RecoverDatagram();
+            TransferTests();
             PredictionTests();
             Loopback();
             GameCodecs();

@@ -14,8 +14,11 @@ namespace Shapez2Multiplayer.Packets
         public void Decode(Stream stream)
         {
             using var reader = new BinaryReader(stream);
-            TicksElapsed = reader.ReadInt64();
-            Checkpoint = reader.ReadInt64();
+            long count = stream.Length - stream.Position;
+            if (count != 4 && count != 8 && count != 16)
+                throw new InvalidDataException("Invalid simulation step size");
+            TicksElapsed = count == 4 ? reader.ReadUInt32() : reader.ReadInt64();
+            Checkpoint = count == 16 ? reader.ReadInt64() : -1;
             if (Checkpoint < -1 || stream.Position != stream.Length ||
                 TicksElapsed <= 0 || TicksElapsed > Ticks.TicksPerSecond)
                 throw new InvalidDataException("Invalid simulation interval");
@@ -24,8 +27,14 @@ namespace Shapez2Multiplayer.Packets
         public bool Encode(Stream stream)
         {
             using var writer = new BinaryWriter(stream);
-            writer.Write(TicksElapsed);
-            writer.Write(Checkpoint);
+            if (TicksElapsed <= 0 || TicksElapsed > Ticks.TicksPerSecond || Checkpoint < -1)
+                throw new InvalidDataException("Invalid simulation interval");
+            if (Checkpoint == -1 && TicksElapsed <= uint.MaxValue) writer.Write((uint)TicksElapsed);
+            else
+            {
+                writer.Write(TicksElapsed);
+                if (Checkpoint >= 0) writer.Write(Checkpoint);
+            }
             return true;
         }
 

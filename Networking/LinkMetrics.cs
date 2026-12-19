@@ -15,6 +15,7 @@ namespace Shapez2Multiplayer.Networking
         private long? rateStart;
         private long incoming, outgoing;
 
+        public bool RemoteStable { get; private set; }
         public long SimulationTicks = -1;
         public long RemoteTicks { get; private set; } = -1;
         public int SendBytesPerSecond { get; private set; }
@@ -46,7 +47,7 @@ namespace Shapez2Multiplayer.Networking
             return (missing * 1000 + SampleCount / 2) / SampleCount;
         }
 
-        public void Observe(uint sequence, uint senderMs, long now, long simulationTicks)
+        public void Observe(uint sequence, uint senderMs, long now, long simulationTicks, bool stable = false)
         {
             int advance = unchecked((int)(sequence - newest));
             if (span == 0) advance = 1;
@@ -75,6 +76,7 @@ namespace Shapez2Multiplayer.Networking
             sentAt = senderMs;
             receivedAt = now;
             RemoteTicks = simulationTicks;
+            RemoteStable = stable;
         }
     }
 }

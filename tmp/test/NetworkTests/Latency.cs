@@ -21,6 +21,8 @@ internal static partial class Program
         {
             var def = new BuildingDefinition(new BuildingDefinitionId("belt"), DispatchProxy.Create<IBuildingConnectorData, EmptyGameProxy>());
             bool soak = args.Contains("--soak");
+            bool local = args.Contains("--lan");
+            NetworkPreference.PreferStable = args.Contains("--stable");
             int count = soak ? 1200 : 100;
             var bodies = new List<byte[]>();
             for (int i = 0; i < count; i++)
@@ -38,7 +40,7 @@ internal static partial class Program
             _ = PaintAt(1);
             _ = new TestWorld(RuntimeCodec()).Change(1);
             var jobs = new List<Task>();
-            int rounds = args.Length > 1 ? int.Parse(args[1]) : 1;
+            int rounds = int.Parse(args.FirstOrDefault(arg => !arg.StartsWith("--")) ?? "1");
             if (rounds < 1) throw new ArgumentOutOfRangeException(nameof(rounds));
             for (int j = 1; j <= rounds; ++j)
             {
@@ -47,12 +49,18 @@ internal static partial class Program
                     Trial(150, 10, 21557 + j * 1000, def, bodies, 0, jitter: true);
                     continue;
                 }
-                foreach (int rtt in new[] { 100, 150, 200 })
+                foreach (int rtt in local ? new[] { 0, 10, 30, 50 } : new[] { 100, 150, 200 })
                     foreach (int perMille in new[] { 0, 5, 10 })
                     {
                         int seed = 90001 + j * 1000 + rtt + perMille;
                         jobs.Add(Task.Factory.StartNew(() => Trial(rtt, perMille, seed, def, bodies, 0), TaskCreationOptions.LongRunning));
                     }
+                if (local)
+                {
+                    Task.WaitAll(jobs.ToArray());
+                    jobs.Clear();
+                    continue;
+                }
                 foreach (int kb in new[] { 256, 1024 })
                 {
                     int seed = 70001 + j * 1000 + kb;
@@ -70,8 +78,9 @@ internal static partial class Program
     static void Trial(int rtt, int perMille, int seed, BuildingDefinition def, List<byte[]> bodies, int kb, bool upload = false, bool jitter = false)
     {
         int count = bodies.Count;
-        string tag = $"rtt={rtt}ms jitter={(jitter ? 1 : 0)} perMille={perMille} kb={kb} upload={(upload ? 1 : 0)} seed={seed}";
+        string tag = $"stable={(NetworkPreference.PreferStable ? 1 : 0)} rtt={rtt}ms jitter={(jitter ? 1 : 0)} perMille={perMille} kb={kb} upload={(upload ? 1 : 0)} seed={seed}";
         uint firstEdit = upload ? 2u : 1u;
+        long udpBytes = 0;
         int drops = 0, datagrams = 0, requests = 0, commits = 0, sent = 0, cursor = 0, steps = 0;
         int sentSteps = 0, sentStates = 0, receivedStates = 0, checkpointBytes = 0;
         int extras = jitter ? 300 : 100;
@@ -137,6 +146,7 @@ internal static partial class Program
                     bool fromHost = from.Equals(serverEP);
                     if (!fromHost) clientEP = (IPEndPoint)from;
                     datagrams++;
+                    udpBytes += n;
                     if (random.Next(1000) < perMille) { drops++; continue; }
                     int delay = jitter ? random.Next(50, 101) : rtt / 2;
                     transit.Add((now + delay, datagrams), (fromHost ? clientEP! : serverEP, scratch.AsSpan(0, n).ToArray()));
@@ -309,7 +319,7 @@ internal static partial class Program
                         remote.Link.Metrics.RemoteTicks > 0 && host.Link.Metrics.RemoteTicks > 0, "missing network telemetry");
                     Check(!jitter || remote.Link.Metrics.SampleCount == 200, "incomplete probe window");
                     delays.Sort();
-                    Console.WriteLine($"PASS {tag} bulkMs={bulkMs} requests={requests} commits={commits} editMedianMs={delays[count / 2 - 1]} editP95Ms={delays[count * 95 / 100 - 1]} editMaxMs={delays[^1]} immediate={immediate} peak={peak} dropped={drops}/{datagrams} cursor={cursor} steps={steps} checkpoints={receivedStates} stateBytes={checkpointBytes} repairs={replica.Sync.Repairs} probePermille={loss} samples={remote.Link.Metrics.SampleCount} elapsedMs={now}");
+                    Console.WriteLine($"PASS {tag} bulkMs={bulkMs} requests={requests} commits={commits} editMedianMs={delays[count / 2 - 1]} editP95Ms={delays[count * 95 / 100 - 1]} editMaxMs={delays[^1]} immediate={immediate} peak={peak} dropped={drops}/{datagrams} cursor={cursor} steps={steps} checkpoints={receivedStates} stateBytes={checkpointBytes} repairs={replica.Sync.Repairs} udpBytes={udpBytes} probePermille={loss} samples={remote.Link.Metrics.SampleCount} elapsedMs={now}");
                     return;
                 }
             }

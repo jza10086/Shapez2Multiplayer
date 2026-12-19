@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Shapez2LocalPair</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(SPZ2_PATH)/UnityEngine.CoreModule.dll;$(SPZ2_PATH)/Game.*.dll;$(SPZ2_PATH)/Core.dll;$(SPZ2_PATH)/Core.*.dll;$(SPZ2_PATH)/Unity.Core.dll;$(SPZ2_PATH)/SPZGameAssembly.dll;$(SPZ2_PATH)/MainMenuAssembly.dll;$(ModDir)/Shapez2Multiplayer.dll" Private="false" />
+  </ItemGroup>
+</Project>

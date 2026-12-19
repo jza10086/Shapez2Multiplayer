@@ -35,7 +35,7 @@ namespace Shapez2Multiplayer
         public void OnConnected()
         {
             Connected = true;
-            if (SteamClient.IsValid) Connection.Send(PacketExtensions.Encode(new PlayerInfoPacket(SteamClient.Name))!, Packets.Packet.PlayerInfo);
+            if (MultiplayerCore.SteamAvailable) Connection.Send(PacketExtensions.Encode(new PlayerInfoPacket(SteamClient.Name))!, Packets.Packet.PlayerInfo);
             ConnectedEvent();
         }
 

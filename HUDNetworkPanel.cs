@@ -42,7 +42,7 @@ namespace Shapez2Multiplayer
             panel = (RectTransform)background.transform;
             panel.SetParent(parent, false);
             panel.anchorMin = panel.anchorMax = panel.pivot = Vector2.one;
-            panel.anchoredPosition = new Vector2(-24, -98);
+            panel.anchoredPosition = new Vector2(-92, -98);
             var image = background.GetComponent<Image>();
             image.raycastTarget = false;
             image.color = new Color(0.034f, 0.070f, 0.103f, 0.91f);
@@ -85,7 +85,7 @@ namespace Shapez2Multiplayer
             if (panel == null) Create();
             if (!panel!.gameObject.activeSelf) panel.gameObject.SetActive(true);
             bool details = mode == Mode.Details;
-            panel.sizeDelta = new Vector2(358, details ? 167 : 46);
+            panel.sizeDelta = new Vector2(358, details ? 192 : 46);
             var stats = new NetworkSummary();
             foreach (var peer in peers)
                 stats.Add(peer.Ping, peer.Link.Metrics, now, host != null);
@@ -94,6 +94,13 @@ namespace Shapez2Multiplayer
             string text = stats.Header(role, chinese);
             if (details)
             {
+                int stable = peers.Count(p => p.Link.Stable);
+                string preference = stable > 0 && stable < peers.Count
+                    ? (chinese ? $"稳定优先 {stable}/{peers.Count}" : $"Stability {stable}/{peers.Count}")
+                    : NetworkPreference.Name(stable > 0, chinese);
+                text += chinese ? $"\n当前传输  {preference}" : $"\nActive mode  {preference}";
+                if (stable > 0 && !NetworkPreference.PreferStable)
+                    text += chinese ? "  (对端选择)" : "  (peer)";
                 text += stats.Details(chinese, host != null);
                 if (client != null)
                 {

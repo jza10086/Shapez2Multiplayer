@@ -33,8 +33,9 @@ namespace Shapez2Multiplayer.Packets
         {
             if (connection == null) throw new InvalidDataException("Goal requests are host-only");
             var goals = Shapez2Multiplayer.Research!.PlayerLevelGoals;
-            if (goals.TryGetLine(PlayerLevelGoalId, out _) && goals.GetLevel(PlayerLevelGoalId) == ExpectedLevel)
-                goals.TryLevelUp(PlayerLevelGoalId);
+            if (ExpectedLevel < 0 || !goals.TryGetLine(PlayerLevelGoalId, out _))
+                throw new InvalidDataException("Invalid research goal");
+            if (goals.GetLevel(PlayerLevelGoalId) == ExpectedLevel) goals.TryLevelUp(PlayerLevelGoalId);
             MultiplayerEvents.MarkResearchDirty();
         }
     }

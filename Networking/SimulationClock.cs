@@ -47,6 +47,34 @@ namespace Shapez2Multiplayer.Networking
             return delta;
         }
 
+        // Divide only time already granted by the host. A checkpoint or the
+        // next command closes the interval, so use whole frames to land on it.
+        internal long TakeForFrame(long frame, long maximum, bool stable, bool commandWaiting, long queuedTime = 0)
+        {
+            if (Pending == 0 || frame <= 0) return Take(maximum);
+            frame = Math.Min(frame, maximum);
+            long target = Ticks.TicksPerSecond / (stable ? 16 : 32) + frame / 2;
+            // Include time queued *behind* edits when measuring delay. During
+            // continuous placement the current interval alone can stay short
+            // even while a lost packet has left hundreds of ms in the FIFO.
+            long error = Pending + queuedTime - target;
+            if (BoundaryPending || commandWaiting)
+            {
+                long minimumFrames = (Pending + maximum - 1) / maximum;
+                // Round a half-frame down. Otherwise a 50 ms interval that
+                // started as two 25 ms steps at 60 Hz grows back to three.
+                long frames = (Pending + (frame - 1) / 2) / frame;
+                if (error > Ticks.TicksPerSecond / 40) frames -= Math.Max(1, error / (frame * 3));
+                return Take(Pending / Math.Max(minimumFrames, frames));
+            }
+            if (error > Ticks.TicksPerSecond / 6) return Take(maximum);
+            // Ignore ordinary variation within one 30 Hz delivery interval.
+            // Close a larger gap gradually instead of alternating 0 / 33 ms.
+            long tolerance = Ticks.TicksPerSecond / 80;
+            long correction = (error - Math.Clamp(error, -tolerance, tolerance)) / 6;
+            return Take(Math.Min(maximum, frame + Math.Clamp(correction, -frame / 6, frame / 4)));
+        }
+
         // Both normal and parallel updates use the game's own prepare-save
         // scheduling policy for one frame. It updates distant clusters to the
         // same end time without invoking a save or advancing extra ticks.
@@ -83,7 +111,8 @@ namespace Shapez2Multiplayer.Networking
                 }
                 if (!client.FinishedConnecting) { dt = Ticks.Zero; return; }
                 var clock = client.Clock;
-                clock.step = new Ticks(clock.Take(SimulationConstants.MaxSimulatorIncrement.Value));
+                clock.step = new Ticks(clock.TakeForFrame(dt.Value, SimulationConstants.MaxSimulatorIncrement.Value,
+                    client.ConnectionManager.Connection.Link.Stable, client.CommandWaiting, client.QueuedTime));
                 dt = clock.step;
             }
         }
@@ -111,7 +140,7 @@ namespace Shapez2Multiplayer.Networking
                     host.FlushTime(end);
                     host.Clock.alignStep = true;
                 }
-                else if (host.Clock.Pending >= Ticks.TicksPerSecond / 30) host.FlushTime();
+                else if (host.Clock.Pending >= Ticks.TicksPerSecond / 32) host.FlushTime();
             }
         }
 

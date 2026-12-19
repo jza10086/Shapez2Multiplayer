@@ -13,7 +13,7 @@ namespace Shapez2Multiplayer
         public ENetConnection(Peer peer, bool host = false)
         {
             Peer = peer;
-            Link = new PeerLink(Transmit, repeatSmallCommands: true, monitor: true);
+            Link = new PeerLink(Transmit, repeatSmallCommands: true, monitor: true, ping: () => Ping);
             UniversalId = host ? 0 : MultiplayerCore.CurrentUniversalId++;
         }
 

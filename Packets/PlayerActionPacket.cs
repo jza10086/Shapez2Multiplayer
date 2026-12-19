@@ -56,32 +56,47 @@ namespace Shapez2Multiplayer.Packets
             return action;
         }
 
+        // A normal client request needs only flags, its request ID and the
+        // edit body. Authoritative counts and balance travel with the commit.
+        private const byte KindMask = 7, Reuse = 8, HasOrigin = 16, HasRequest = 32, HasAfter = 64, HasState = 128;
+
         public void Decode(Stream stream)
         {
             using var reader = new BinaryReader(stream, UTF8Encoding.UTF8, true);
-            Kind = (EditKind)reader.ReadByte();
+            byte flags = reader.ReadByte();
+            Kind = (EditKind)(flags & KindMask);
             if (Kind > EditKind.Rejected) throw new InvalidDataException("Invalid edit kind");
-            Origin = reader.ReadUInt32();
-            Request = reader.ReadUInt32();
-            AfterRequest = reader.ReadUInt32();
-            ReuseBody = reader.ReadBoolean();
-            Buildings = reader.ReadInt32();
-            Islands = reader.ReadInt32();
-            Currency = reader.ReadInt64();
+            ReuseBody = (flags & Reuse) != 0;
+            Origin = (flags & HasOrigin) != 0 ? reader.ReadUInt32() : 0;
+            Request = (flags & HasRequest) != 0 ? reader.ReadUInt32() : 0;
+            AfterRequest = (flags & HasAfter) != 0 ? reader.ReadUInt32() : 0;
+            Buildings = (flags & HasState) != 0 ? reader.ReadInt32() : 0;
+            Islands = (flags & HasState) != 0 ? reader.ReadInt32() : 0;
+            Currency = (flags & HasState) != 0 ? reader.ReadInt64() : 0;
+            if (Buildings < 0 || Islands < 0) throw new InvalidDataException("Invalid edit counts");
             Body = reader.ReadBytes(checked((int)(stream.Length - stream.Position)));
         }
 
         public bool Encode(Stream stream)
         {
             using var writer = new BinaryWriter(stream, UTF8Encoding.UTF8, true);
-            writer.Write((byte)Kind);
-            writer.Write(Origin);
-            writer.Write(Request);
-            writer.Write(AfterRequest);
-            writer.Write(ReuseBody);
-            writer.Write(Buildings);
-            writer.Write(Islands);
-            writer.Write(Currency);
+            if (Kind > EditKind.Rejected || Buildings < 0 || Islands < 0) throw new InvalidDataException("Invalid edit");
+            byte flags = (byte)Kind;
+            if (ReuseBody) flags |= Reuse;
+            if (Origin != 0) flags |= HasOrigin;
+            if (Request != 0) flags |= HasRequest;
+            if (AfterRequest != 0) flags |= HasAfter;
+            if (Buildings != 0 || Islands != 0 || Currency != 0) flags |= HasState;
+            writer.Write(flags);
+            if (Origin != 0) writer.Write(Origin);
+            if (Request != 0) writer.Write(Request);
+            if (AfterRequest != 0) writer.Write(AfterRequest);
+            if ((flags & HasState) != 0)
+            {
+                writer.Write(Buildings);
+                writer.Write(Islands);
+                writer.Write(Currency);
+            }
             writer.Write(Body);
             return true;
         }

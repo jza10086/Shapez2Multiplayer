@@ -131,14 +131,20 @@ namespace Shapez2Multiplayer.Packets
 #if DEBUG
             Shapez2Multiplayer.logger.Info?.Log($"Got packet of type {packet}");
 #endif
-            return (IPacket)GetType(packet).GetConstructor(new Type[] { }).Invoke(new object[] { });
+            return packet switch
+            {
+                Packet.SimulationStep => new SimulationStepPacket(),
+                Packet.FactoryState => new FactoryStatePacket(),
+                Packet.Cursor => new CursorPacket(),
+                Packet.PlayerAction => new PlayerActionPacket(),
+                _ => (IPacket)Activator.CreateInstance(GetType(packet))
+            };
         }
         public static Packet PacketFromData(byte[] data)
         {
-            using var stream = new MemoryStream(data);
-            using BinaryReader reader = new BinaryReader(stream, UTF8Encoding.UTF8, true);
-            if (reader.ReadBoolean()) reader.ReadUInt32();
-            return (Packet)reader.ReadByte();
+            if (data.Length < 2 || data[0] > 1 || (data[0] == 1 && data.Length < 6))
+                throw new InvalidDataException("Invalid packet prefix");
+            return (Packet)data[data[0] == 0 ? 1 : 5];
         }
     }
 }

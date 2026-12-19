@@ -137,6 +137,7 @@ namespace Shapez2Multiplayer
             var client = MultiplayerCore.connectionManager!;
             if (!client.FinishedConnecting) return false;
             packet.Request = requested + 1;
+            packet.Currency = 0; // Only the host stamps the pre-edit balance.
             if (packet.Kind != EditKind.Edit && HasPending) packet.AfterRequest = requested;
             submitted.Retain(packet);
             bool sent = false;

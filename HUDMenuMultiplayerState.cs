@@ -20,11 +20,13 @@ namespace Shapez2Multiplayer
             BtnRefresh.OnClick.AddListener(new UnityAction(() => this.RefreshSessionsList()));
             UISessionsContainer = Content.GetComponent<RectTransform>();
             UIEmptyText = Content.GetChild(0).GetComponent<HUDLocalizedText>();
-            UIEmptyText.Text = "menu.multiplayer.no-sessions".T();
+            UIEmptyText.Text = (MultiplayerCore.LoopbackOnly
+                ? "menu.multiplayer.loopback" : "menu.multiplayer.no-sessions").T();
             UIErrorText = Content.GetChild(1).GetComponent<HUDLocalizedText>();
             BtnDirectConnect.Text = Shapez2Multiplayer.MultiplayerDirectConnectTranslation;
             BtnDirectConnect.OnClick.AddListener(new UnityAction(DirectConnect));
-            DirectConnectInput.Placeholder = Shapez2Multiplayer.MultiplayerIpAddressTranslation;
+            DirectConnectInput.Placeholder = MultiplayerCore.LoopbackOnly
+                ? new RawText("127.0.0.1") : Shapez2Multiplayer.MultiplayerIpAddressTranslation;
         }
         public override void OnMenuEnterState(object payload)
         {

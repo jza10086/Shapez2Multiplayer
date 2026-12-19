@@ -200,7 +200,7 @@ namespace Shapez2Multiplayer
             RectTransform MultiplayerPausePanelRectTransform = hudMultiplayerPausePanel.GetComponent<RectTransform>();
             MultiplayerPausePanelRectTransform.anchorMin = new Vector2(1, 0);
             MultiplayerPausePanelRectTransform.anchorMax = new Vector2(1, 0);
-            MultiplayerPausePanelRectTransform.offsetMin = new Vector2(-500, 150);
+            MultiplayerPausePanelRectTransform.offsetMin = new Vector2(-500, 70);
             MultiplayerPausePanelRectTransform.offsetMax = new Vector2(-20, 550);
             GameObject HUDPrimaryLightPanelMainMenu = UIFactory.AddPanel(hudMultiplayerPausePanel.transform, hudMultiplayerPausePanel);
             HUDButton HostButton = UIFactory.AddButton(hudMultiplayerPausePanel.transform, hudMultiplayerPausePanel);
@@ -228,7 +228,7 @@ namespace Shapez2Multiplayer
             UIFactory.AddDivider(hudScrollContainer.transform, false).name = "Divider Top";
             UIFactory.AddDivider(hudScrollContainer.transform, true).name = "Divider Bottom";
             RectTransform UIScrollContainerTransform = hudScrollContainer.GetComponent<RectTransform>();
-            UIScrollContainerTransform.offsetMin = new Vector2(0, 180);
+            UIScrollContainerTransform.offsetMin = new Vector2(0, 260);
             var network = UIFactory.AddButton(hudMultiplayerPausePanel.transform, hudMultiplayerPausePanel, secondary: true);
             network.name = "NetworkDisplay";
             var networkRect = network.GetComponent<RectTransform>();
@@ -236,6 +236,13 @@ namespace Shapez2Multiplayer
             networkRect.anchorMax = new Vector2(1, 0);
             networkRect.offsetMin = new Vector2(6, 100);
             networkRect.offsetMax = new Vector2(-20, 160);
+            var preference = UIFactory.AddButton(hudMultiplayerPausePanel.transform, hudMultiplayerPausePanel, secondary: true);
+            preference.name = "NetworkMode";
+            var preferenceRect = preference.GetComponent<RectTransform>();
+            preferenceRect.anchorMin = Vector2.zero;
+            preferenceRect.anchorMax = new Vector2(1, 0);
+            preferenceRect.offsetMin = new Vector2(20, 180);
+            preferenceRect.offsetMax = new Vector2(-20, 240);
         }
         public static readonly string MultiplayerButtonTranslationId = "menu.multiplayer.title";
         public static readonly IText MultiplayerButtonTranslation = MultiplayerButtonTranslationId.T();
@@ -292,7 +299,9 @@ namespace Shapez2Multiplayer
             var client = MultiplayerCore.connectionManager;
             if (client == null || !client.FinishedConnecting || __instance != Research.PlayerLevelGoals) return true;
             __result = false;
-            client.Send(new LevelUpPlayerLevelGoalPacket(goalId, __instance.GetLevel(goalId)));
+            // The game also calls TryLevelUp periodically for unaffordable
+            // goals. Only ask the host when the same local precondition passes.
+            if (__instance.CanLevelUp(goalId)) client.RequestGoal(goalId, __instance.GetLevel(goalId));
             return false;
         }
 

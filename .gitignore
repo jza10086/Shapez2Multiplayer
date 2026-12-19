@@ -370,3 +370,12 @@ FodyWeavers.xsd
 !/tmp/test/NetworkTests/Latency.cs
 !/tmp/test/NetworkTests/RuntimeTests.cs
 !/tmp/test/NetworkTests/WorldTests.cs
+!/tmp/test/NetworkTests/TransferTests.cs
+!/tmp/test/LocalPair/
+/tmp/test/LocalPair/*
+!/tmp/test/LocalPair/*.cs
+!/tmp/test/LocalPair/*.ps1
+!/tmp/test/LocalPair/*.cmd
+!/tmp/test/LocalPair/README.md
+!/tmp/test/LocalPair/manifest.json
+!/tmp/test/LocalPair/Shapez2LocalPair.csproj

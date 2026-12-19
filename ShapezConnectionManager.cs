@@ -1,4 +1,5 @@
 ﻿using Core.Localization;
+using Game.Core.Research;
 using System.IO;
 using System.Collections.Concurrent;
 using Shapez2Multiplayer.Networking;
@@ -31,12 +32,15 @@ namespace Shapez2Multiplayer
         public Dictionary<uint, OtherPlayerHUDIslandMassSelection> PlayersIslandMassSelections = new Dictionary<uint, OtherPlayerHUDIslandMassSelection>();
         public readonly SimulationClock Clock = new SimulationClock();
         internal readonly FactorySync Factory = new FactorySync();
+        internal bool CommandWaiting => commands.Count > 0 && commands.Peek().step == null;
+        internal long QueuedTime { get; private set; }
         public bool FinishedConnecting = false;
         public bool RefreshRequested;
         private volatile bool InSeperateThread;
         private readonly object serviceLock = new object();
         private readonly ConcurrentQueue<byte[]> frames = new ConcurrentQueue<byte[]>();
-        private readonly Queue<byte[]> commands = new Queue<byte[]>();
+        private readonly Queue<(byte[] bytes, SimulationStepPacket? step)> commands =
+            new Queue<(byte[], SimulationStepPacket?)>();
         private int pendingBytes;
         private volatile bool lost;
         private DisconnectReason lostReason;
@@ -131,7 +135,14 @@ namespace Shapez2Multiplayer
             {
                 if (!FinishedConnecting || commands.Count >= 4096 || data.Length > PeerLink.MaxMessage - pendingBytes)
                     throw new InvalidDataException("Unexpected or oversized command queue");
-                commands.Enqueue(data);
+                SimulationStepPacket? step = null;
+                if (type == Packet.SimulationStep)
+                {
+                    if (data[0] != 0) throw new InvalidDataException("Relayed simulation step");
+                    step = (SimulationStepPacket)PacketExtensions.Decode(data);
+                    QueuedTime += step.TicksElapsed;
+                }
+                commands.Enqueue((data, step));
                 pendingBytes += data.Length;
             }
         }
@@ -144,11 +155,16 @@ namespace Shapez2Multiplayer
             {
                 for (int i = 0; i < 128 && commands.Count > 0; i++)
                 {
-                    if (Clock.Pending > 0 && (Clock.BoundaryPending || PacketExtensions.PacketFromData(commands.Peek()) != Packet.SimulationStep ||
-                        Clock.Pending >= Game.Core.Simulation.SimulationConstants.MaxSimulatorIncrement.Value)) break;
-                    byte[] data = commands.Dequeue();
+                    if (Clock.Pending > 0 && (Clock.BoundaryPending || CommandWaiting ||
+                        Clock.Pending >= Game.Core.Simulation.Ticks.TicksPerSecond / 8)) break;
+                    var (data, step) = commands.Dequeue();
                     pendingBytes -= data.Length;
-                    Dispatch(data);
+                    if (step == null) Dispatch(data);
+                    else
+                    {
+                        QueuedTime -= step.TicksElapsed;
+                        step.Handle(null);
+                    }
                 }
             }
             catch (Exception ex) when (ex is StaleEditException || ex is MapDivergenceException)
@@ -168,6 +184,18 @@ namespace Shapez2Multiplayer
             if (packet is UpdateBuildingConfigurationPacket)
                 ActionSync.ApplyConfiguration(() => packet.Handle(null, origin));
             else packet.Handle(null, origin);
+        }
+
+        private readonly Dictionary<PlayerLevelGoalId, (int level, long retryAt)> requestedGoals =
+            new Dictionary<PlayerLevelGoalId, (int, long)>();
+
+        internal void RequestGoal(PlayerLevelGoalId goalId, int level)
+        {
+            // Automatic attempts for the same level can repeat while its
+            // authoritative balance update is still in flight.
+            long now = PeerLink.Now;
+            if (requestedGoals.TryGetValue(goalId, out var previous) && previous.level == level && now < previous.retryAt) return;
+            if (Send(new LevelUpPlayerLevelGoalPacket(goalId, level))) requestedGoals[goalId] = (level, now + 1000);
         }
 
         public bool SendToAll(IPacket packet) => Send(packet);
@@ -212,6 +240,22 @@ namespace Shapez2Multiplayer
         short? LastViewportBuildingLayer;
         bool? LastViewportShowAllBuildingLayers;
         bool? LastViewportShowAllIslandLayers;
+        internal void PumpLink()
+        {
+            var link = ConnectionManager.Connection?.Link;
+            if (lost || link == null || link.Failure != null) return;
+            try
+            {
+                lock (serviceLock)
+                {
+                    link.Metrics.SimulationTicks = Clock.FinishedAt;
+                    link.Pump(PeerLink.Now);
+                    if (ConnectionManager is ENetConnectionManager enet && enet.Connected) enet.host.Flush();
+                }
+            }
+            catch (Exception ex) { link.Fail(ex.ToString()); }
+        }
+
         public void Update()
         {
             if (RefreshRequested && !lost)
@@ -229,12 +273,6 @@ namespace Shapez2Multiplayer
                 try
                 {
                     PollFrames(link);
-                    lock (serviceLock)
-                    {
-                        link.Metrics.SimulationTicks = Clock.FinishedAt;
-                        link.Pump(PeerLink.Now);
-                        if (ConnectionManager is ENetConnectionManager enet && enet.Connected) enet.host.Flush();
-                    }
                     if (link.TotalBytes != 0 && MultiplayerCore.ConnectingDialog != null)
                     {
                         var progress = new RawText($" {link.ReceivedBytes / 1024}/{link.TotalBytes / 1024} KiB");
